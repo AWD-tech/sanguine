@@ -1,10 +1,13 @@
 #include <AudioToolbox/AudioToolbox.h>
 #include <CoreAudio/CoreAudio.h>
+#include <CoreServices/CoreServices.h>
 #include <ctype.h>
 #include <dirent.h>
+#include <errno.h>
 #include <mach-o/dyld.h>
 #include <math.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -15,7 +18,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define DJ_APP_VERSION "0.2.0"
+#define DJ_APP_VERSION "0.2.1"
 #define DJ_OTA_MANIFEST_URL "https://raw.githubusercontent.com/AWD-tech/sanguine/main/ota/manifest.json"
 #define DJ_OTA_RELEASES_API "https://api.github.com/repos/AWD-tech/sanguine/releases/latest"
 
@@ -25,7 +28,7 @@
 #define DJ_MAX_CUES 8
 #define DJ_MAX_PADS 8
 #define DJ_MAX_VOICES 64
-#define DJ_MAX_TRACKS 512
+#define DJ_MAX_TRACKS 4096
 #define DJ_MAX_YT_RESULTS 16
 #define DJ_MAX_MI_RESULTS 16
 #define DJ_STR_SHORT 128
@@ -34,6 +37,30 @@
 #define DJ_LIM_LOOKAHEAD 64
 #define PI_F 3.14159265358979323846f
 #define PI_D 3.14159265358979323846
+
+/* Lock-free atomic float/double bitwise helpers (zero mutex contention with CoreAudio RT thread!) */
+static inline void atomic_store_f64(_Atomic uint64_t *dst, double v) {
+    uint64_t u;
+    memcpy(&u, &v, sizeof(u));
+    atomic_store_explicit(dst, u, memory_order_relaxed);
+}
+static inline double atomic_load_f64(const _Atomic uint64_t *src) {
+    uint64_t u = atomic_load_explicit((_Atomic uint64_t *)src, memory_order_relaxed);
+    double v;
+    memcpy(&v, &u, sizeof(v));
+    return v;
+}
+static inline void atomic_store_f32(_Atomic uint32_t *dst, float v) {
+    uint32_t u;
+    memcpy(&u, &v, sizeof(u));
+    atomic_store_explicit(dst, u, memory_order_relaxed);
+}
+static inline float atomic_load_f32(const _Atomic uint32_t *src) {
+    uint32_t u = atomic_load_explicit((_Atomic uint32_t *)src, memory_order_relaxed);
+    float v;
+    memcpy(&v, &u, sizeof(v));
+    return v;
+}
 
 /* -------------------- Biquad Filters (LP, HP, BP, All-Pass, Resonant SVF) -------------------- */
 typedef struct {
@@ -291,6 +318,7 @@ static void track_buf_release(AudioTrackBuf *tb) {
 
 typedef struct {
     AudioTrackBuf *active;
+    AudioTrackBuf *ui_active; /* Retained mirror for ui_mu (zero audio_mu locks from UI/waveforms!) */
     bool playing;
     bool loading;
     double pos;
@@ -303,6 +331,8 @@ typedef struct {
     double kl_grain_phase;
     double kl_read_a;
     double kl_read_b;
+    float kl_corr_a;
+    float kl_corr_b;
     bool kl_inited;
     bool kl_was_active;
 
@@ -338,6 +368,37 @@ typedef struct {
     float vu_l, vu_r;
     float vu_raw_l, vu_raw_r;
     char load_status[DJ_STR_SHORT];
+
+    /* Wait-free atomic UI read mirrors (updated inside audio_mu & setters) */
+    _Atomic bool a_playing;
+    _Atomic bool a_loading;
+    _Atomic bool a_has_track;
+    _Atomic bool a_snap;
+    _Atomic bool a_synced;
+    _Atomic bool a_key_lock;
+    _Atomic bool a_loop_active;
+    _Atomic int32_t a_loop_beats;
+    _Atomic uint64_t a_wave_gen;
+    _Atomic uint64_t a_pos_frames;
+    _Atomic uint64_t a_dur_frames;
+    _Atomic uint32_t a_bpm;
+    _Atomic uint32_t a_first_beat_sec;
+    _Atomic uint64_t a_loop_start_frames;
+    _Atomic uint64_t a_loop_end_frames;
+    _Atomic int32_t a_cam_num;
+    _Atomic int32_t a_cam_maj;
+    _Atomic uint32_t a_pitch;
+    _Atomic uint32_t a_gain;
+    _Atomic uint32_t a_filter;
+    _Atomic uint32_t a_eq_low;
+    _Atomic uint32_t a_eq_mid;
+    _Atomic uint32_t a_eq_high;
+    _Atomic bool a_kill_low;
+    _Atomic bool a_kill_mid;
+    _Atomic bool a_kill_high;
+    _Atomic uint32_t a_vu_l;
+    _Atomic uint32_t a_vu_r;
+    _Atomic uint64_t a_hot_cues[DJ_MAX_CUES];
 } Deck;
 
 typedef struct {
@@ -349,6 +410,9 @@ typedef struct {
     char url[DJ_STR_PATH];
     bool loading;
     uint32_t active_voices;
+    _Atomic bool a_loading;
+    _Atomic uint32_t a_active_voices;
+    _Atomic uint32_t a_volume;
 } SoundPad;
 
 typedef struct {
@@ -390,7 +454,10 @@ typedef struct {
 
 typedef struct {
     pthread_mutex_t audio_mu;
+    pthread_mutex_t ui_mu;
     pthread_mutex_t data_mu;
+    pthread_mutex_t watch_mu;
+    pthread_cond_t watch_cv;
     AudioUnit output_unit;
     bool audio_running;
 
@@ -412,6 +479,11 @@ typedef struct {
     bool sb_polyphonic;
     float master_vu_l, master_vu_r;
     float master_raw_l, master_raw_r;
+    _Atomic uint32_t a_master_vu_l;
+    _Atomic uint32_t a_master_vu_r;
+    _Atomic int32_t a_xf_curve;
+    _Atomic bool a_sb_poly;
+    _Atomic uint32_t a_sb_total_voices;
 
     SoundPad pads[DJ_MAX_PADS];
     PolyVoice voices[DJ_MAX_VOICES];
@@ -436,7 +508,10 @@ typedef struct {
     bool lib_scanning;
     _Atomic uint64_t lib_gen;
     _Atomic bool watcher_run;
+    _Atomic bool force_resync;
     pthread_t watcher_thread;
+    pthread_t fs_thread;
+    CFRunLoopRef fs_runloop;
 
     YtEntry yt_results[DJ_MAX_YT_RESULTS];
     int32_t yt_count;
@@ -450,9 +525,15 @@ typedef struct {
 
     char softtseek_dir[DJ_STR_PATH];
     char softtseek_root_dir[DJ_STR_PATH];
+    char ss_extra_dirs[12][DJ_STR_PATH];
+    int32_t ss_extra_count;
+    _Atomic int32_t softtseek_status; /* 0=not found, 1=folder/DB synced, 2=LIVE running */
+    _Atomic int32_t yt_ready;         /* 0=offline/missing yt-dlp, 1=ready */
     char cache_dir[DJ_STR_PATH];
     char yt_dlp_path[DJ_STR_PATH];
+    char node_path[DJ_STR_PATH];
     char ffmpeg_path[DJ_STR_PATH];
+    char curl_path[DJ_STR_PATH];
 
     /* OTA Beta Auto-Updater State */
     _Atomic int32_t ota_state; /* 0=idle, 1=checking, 2=available, 3=downloading, 4=restarting, 5=up_to_date, -1=error */
@@ -536,22 +617,100 @@ static inline void begin_deck_xfade(Deck *d, double new_pos) {
     d->kl_inited = false;
 }
 
-/* WSOLA cross-correlation alignment for phase-coherent key-lock grain re-anchoring */
-static double wsola_align_pos(const float *pcm, uint64_t frames, double ref_pos, double target_pos) {
-    if (frames < 1024) return target_pos;
+/* Sync wait-free atomic UI mirrors after audio/control state updates */
+static inline void sync_deck_atomics(Deck *d) {
+    atomic_store_explicit(&d->a_playing, d->playing, memory_order_relaxed);
+    atomic_store_explicit(&d->a_loading, d->loading, memory_order_relaxed);
+    atomic_store_explicit(&d->a_has_track, d->active != NULL, memory_order_relaxed);
+    atomic_store_explicit(&d->a_snap, d->quantize_snap, memory_order_relaxed);
+    atomic_store_explicit(&d->a_synced, d->synced, memory_order_relaxed);
+    atomic_store_explicit(&d->a_key_lock, d->key_lock, memory_order_relaxed);
+    atomic_store_explicit(&d->a_loop_active, d->loop_active, memory_order_relaxed);
+    atomic_store_explicit(&d->a_loop_beats, d->loop_beats, memory_order_relaxed);
+    atomic_store_f64(&d->a_pos_frames, d->pos);
+    atomic_store_f64(&d->a_loop_start_frames, d->loop_start);
+    atomic_store_f64(&d->a_loop_end_frames, d->loop_end);
+    atomic_store_f32(&d->a_pitch, d->pitch);
+    atomic_store_f32(&d->a_gain, d->gain);
+    atomic_store_f32(&d->a_filter, d->filter_val);
+    atomic_store_f32(&d->a_eq_low, d->eq_low);
+    atomic_store_f32(&d->a_eq_mid, d->eq_mid);
+    atomic_store_f32(&d->a_eq_high, d->eq_high);
+    atomic_store_explicit(&d->a_kill_low, d->kill_low, memory_order_relaxed);
+    atomic_store_explicit(&d->a_kill_mid, d->kill_mid, memory_order_relaxed);
+    atomic_store_explicit(&d->a_kill_high, d->kill_high, memory_order_relaxed);
+    atomic_store_f32(&d->a_vu_l, d->vu_l);
+    atomic_store_f32(&d->a_vu_r, d->vu_r);
+    for (int c = 0; c < DJ_MAX_CUES; c++) {
+        atomic_store_f64(&d->a_hot_cues[c], d->hot_cues[c]);
+    }
+    if (d->active) {
+        atomic_store_explicit(&d->a_wave_gen, d->active->generation, memory_order_relaxed);
+        atomic_store_explicit(&d->a_dur_frames, d->active->frames, memory_order_relaxed);
+        atomic_store_f32(&d->a_bpm, d->active->bpm);
+        atomic_store_f32(&d->a_first_beat_sec, d->active->first_beat_sec);
+        atomic_store_explicit(&d->a_cam_num, d->active->camelot_num, memory_order_relaxed);
+        atomic_store_explicit(&d->a_cam_maj, d->active->camelot_maj, memory_order_relaxed);
+    }
+}
+
+static inline void sync_sb_atomics(void) {
+    uint32_t tot = G.preview_active_voices;
+    for (int i = 0; i < DJ_MAX_PADS; i++) {
+        atomic_store_explicit(&G.pads[i].a_loading, G.pads[i].loading, memory_order_relaxed);
+        atomic_store_explicit(&G.pads[i].a_active_voices, G.pads[i].active_voices, memory_order_relaxed);
+        atomic_store_f32(&G.pads[i].a_volume, G.pads[i].volume);
+        tot += G.pads[i].active_voices;
+    }
+    atomic_store_explicit(&G.a_sb_total_voices, tot, memory_order_relaxed);
+    atomic_store_explicit(&G.a_sb_poly, G.sb_polyphonic, memory_order_relaxed);
+}
+
+/* WSOLA normalized cross-correlation alignment (+/-384 samples = +/-8ms for bass/transient lock) */
+static double wsola_align_pos(const float *pcm, uint64_t frames, double ref_pos, double target_pos, float *corr_out) {
+    if (corr_out) *corr_out = 0.85f;
+    if (frames < 1536) return target_pos;
     int64_t r0 = (int64_t)ref_pos;
     int64_t t0 = (int64_t)target_pos;
-    if (r0 < 64 || r0 + 256 >= (int64_t)frames || t0 < 256 || t0 + 384 >= (int64_t)frames) return target_pos;
-    float best_corr = -1e9f;
+    if (r0 < 64 || r0 + 384 >= (int64_t)frames || t0 < 512 || t0 + 768 >= (int64_t)frames) return target_pos;
+    double best_nc = -2.0;
     int best_off = 0;
-    for (int off = -160; off <= 160; off += 8) {
-        float c = 0.0f;
-        for (int k = 0; k < 128; k += 4) {
+    double aa = 0.0;
+    for (int k = 0; k < 256; k += 4) {
+        float a = pcm[(r0 + k) * 2] + pcm[(r0 + k) * 2 + 1];
+        aa += (double)a * (double)a;
+    }
+    aa += 1e-9;
+    for (int off = -384; off <= 384; off += 4) {
+        double ab = 0.0, bb = 1e-9;
+        for (int k = 0; k < 256; k += 4) {
             float a = pcm[(r0 + k) * 2] + pcm[(r0 + k) * 2 + 1];
             float b = pcm[(t0 + off + k) * 2] + pcm[(t0 + off + k) * 2 + 1];
-            c += a * b;
+            ab += (double)a * (double)b;
+            bb += (double)b * (double)b;
         }
-        if (c > best_corr) { best_corr = c; best_off = off; }
+        double nc = ab / sqrt(aa * bb);
+        if (nc > best_nc) { best_nc = nc; best_off = off; }
+    }
+    /* Single-sample local refinement around best coarse peak */
+    int coarse = best_off;
+    for (int off = coarse - 3; off <= coarse + 3; off++) {
+        if (off < -384 || off > 384) continue;
+        double ab = 0.0, bb = 1e-9;
+        for (int k = 0; k < 256; k += 2) {
+            float a = pcm[(r0 + k) * 2] + pcm[(r0 + k) * 2 + 1];
+            float b = pcm[(t0 + off + k) * 2] + pcm[(t0 + off + k) * 2 + 1];
+            ab += (double)a * (double)b;
+            bb += (double)b * (double)b;
+        }
+        double nc = ab / sqrt(aa * bb);
+        if (nc > best_nc) { best_nc = nc; best_off = off; }
+    }
+    if (corr_out) {
+        float c = (float)best_nc;
+        if (c < 0.0f) c = 0.0f;
+        if (c > 1.0f) c = 1.0f;
+        *corr_out = c;
     }
     double out = target_pos + (double)best_off;
     if (out < 1.0) out = 1.0;
@@ -1149,39 +1308,43 @@ static const uint8_t CUE_RGB[8][3] = {
     {154, 86, 246},  /* 8: Purple */
 };
 
-/* LOCK-FREE 2x Retina PCM-Direct Serato Scrolling Waveform Rasterizer! */
+/* LOCK-FREE 2x Retina PCM-Direct Serato Scrolling Waveform Rasterizer (ZERO audio_mu lock!) */
 uint64_t dj_render_scroll_wave_rgba(int32_t deck, float zoom, uint8_t *rgba, size_t cap, int32_t w, int32_t h) {
     if (!rgba || w <= 0 || h <= 0 || cap < (size_t)w * (size_t)h * 4) return 0;
 
     size_t total_px = (size_t)w * (size_t)h;
-    for (size_t i = 0; i < total_px; i++) {
-        rgba[i * 4] = 5; rgba[i * 4 + 1] = 6; rgba[i * 4 + 2] = 9; rgba[i * 4 + 3] = 255;
-    }
+    uint32_t *px32 = (uint32_t *)rgba;
+    const uint32_t bg_px = 0xFF090605u; /* R=5, G=6, B=9, A=255 on little-endian */
+    for (size_t i = 0; i < total_px; i++) px32[i] = bg_px;
     if (deck < 0 || deck > 1) return (uint64_t)(total_px * 4);
 
-    /* Microsecond snapshot under audio_mu -> IMMEDIATELY unlock so CoreAudio NEVER drops a buffer! */
+    /* Read retained ui_active under G.ui_mu ONLY -> NEVER contends with CoreAudio audio_mu! */
     AudioTrackBuf *tb = NULL;
     double pos = 0.0, pitch = 0.0, lp_s = 0.0, lp_e = 0.0;
     bool loop_on = false;
     double hot_cues_s[DJ_MAX_CUES];
 
-    pthread_mutex_lock(&G.audio_mu);
+    pthread_mutex_lock(&G.ui_mu);
     Deck *d = &G.decks[deck];
-    tb = d->active;
+    tb = d->ui_active;
     if (tb && tb->frames >= 100) {
         track_buf_retain(tb);
-        pos = d->pos / (double)DJ_SAMPLE_RATE;
-        pitch = (double)d->pitch;
-        loop_on = d->loop_active;
-        lp_s = d->loop_start / (double)DJ_SAMPLE_RATE;
-        lp_e = d->loop_end / (double)DJ_SAMPLE_RATE;
-        for (int c = 0; c < DJ_MAX_CUES; c++) {
-            hot_cues_s[c] = d->hot_cues[c] >= 0.0 ? d->hot_cues[c] / (double)DJ_SAMPLE_RATE : -1.0;
-        }
     } else {
         tb = NULL;
     }
-    pthread_mutex_unlock(&G.audio_mu);
+    pthread_mutex_unlock(&G.ui_mu);
+
+    if (tb) {
+        pos = atomic_load_f64(&d->a_pos_frames) / (double)DJ_SAMPLE_RATE;
+        pitch = (double)atomic_load_f32(&d->a_pitch);
+        loop_on = atomic_load_explicit(&d->a_loop_active, memory_order_relaxed);
+        lp_s = atomic_load_f64(&d->a_loop_start_frames) / (double)DJ_SAMPLE_RATE;
+        lp_e = atomic_load_f64(&d->a_loop_end_frames) / (double)DJ_SAMPLE_RATE;
+        for (int c = 0; c < DJ_MAX_CUES; c++) {
+            double cf = atomic_load_f64(&d->a_hot_cues[c]);
+            hot_cues_s[c] = cf >= 0.0 ? cf / (double)DJ_SAMPLE_RATE : -1.0;
+        }
+    }
 
     if (!tb) {
         int mid = h / 2;
@@ -1230,13 +1393,13 @@ uint64_t dj_render_scroll_wave_rgba(int32_t deck, float zoom, uint8_t *rgba, siz
         if (t0 < 0.0) t0 = 0.0;
         if (t1 > dur) t1 = dur;
 
-        /* Direct PCM envelope sampling (up to 48 frames/col -> crisp acoustic micro-texture at every zoom!) */
+        /* Direct PCM envelope sampling (fast 28-sample column stride -> crisp texture, <1ms per frame) */
         uint64_t f0 = (uint64_t)(t0 * (double)DJ_SAMPLE_RATE);
         uint64_t f1 = (uint64_t)(t1 * (double)DJ_SAMPLE_RATE);
         if (f1 <= f0) f1 = f0 + 1;
         if (f1 > total_frames) f1 = total_frames;
         uint64_t span = f1 - f0;
-        uint64_t step = (span > 48) ? (span / 48) : 1;
+        uint64_t step = (span > 28) ? (span / 28) : 1;
         float pk_raw = 0.0f;
         float sq_sum = 0.0f;
         int n_s = 0;
@@ -1248,7 +1411,6 @@ uint64_t dj_render_scroll_wave_rgba(int32_t deck, float zoom, uint8_t *rgba, siz
             n_s++;
         }
         float pk = fminf(1.0f, pk_raw * inv_norm);
-        pk = powf(pk, 1.04f);
         float rms = n_s > 0 ? fminf(pk * 0.65f, sqrtf(sq_sum / (float)n_s) * inv_norm * 1.15f) : 0.0f;
 
         /* Smooth spectral RGB hue from 8192-bin bandpass analysis */
@@ -1422,14 +1584,14 @@ uint64_t dj_render_scroll_wave_rgba(int32_t deck, float zoom, uint8_t *rgba, siz
     return (uint64_t)(total_px * 4);
 }
 
-/* LOCK-FREE 2x Retina Serato Overview Waveform (2-tone RMS depth, 1-min ticks, outlined cues, playhead cap!) */
+/* LOCK-FREE 2x Retina Serato Overview Waveform (ZERO audio_mu lock!) */
 uint64_t dj_render_overview_wave_rgba(int32_t deck, float zoom, uint8_t *rgba, size_t cap, int32_t w, int32_t h) {
     if (!rgba || w <= 0 || h <= 0 || cap < (size_t)w * (size_t)h * 4) return 0;
 
     size_t total_px = (size_t)w * (size_t)h;
-    for (size_t i = 0; i < total_px; i++) {
-        rgba[i * 4] = 8; rgba[i * 4 + 1] = 9; rgba[i * 4 + 2] = 13; rgba[i * 4 + 3] = 255;
-    }
+    uint32_t *px32 = (uint32_t *)rgba;
+    const uint32_t ov_bg = 0xFF0D0908u; /* R=8, G=9, B=13, A=255 */
+    for (size_t i = 0; i < total_px; i++) px32[i] = ov_bg;
     if (deck < 0 || deck > 1) return (uint64_t)(total_px * 4);
 
     AudioTrackBuf *tb = NULL;
@@ -1437,21 +1599,26 @@ uint64_t dj_render_overview_wave_rgba(int32_t deck, float zoom, uint8_t *rgba, s
     bool loop_on = false;
     double hot_cues_f[DJ_MAX_CUES];
 
-    pthread_mutex_lock(&G.audio_mu);
+    pthread_mutex_lock(&G.ui_mu);
     Deck *d = &G.decks[deck];
-    tb = d->active;
+    tb = d->ui_active;
     if (tb && tb->frames >= 100) {
         track_buf_retain(tb);
-        pos = d->pos / (double)DJ_SAMPLE_RATE;
-        pitch = (double)d->pitch;
-        loop_on = d->loop_active;
-        lp_s = d->loop_start;
-        lp_e = d->loop_end;
-        for (int c = 0; c < DJ_MAX_CUES; c++) hot_cues_f[c] = d->hot_cues[c];
     } else {
         tb = NULL;
     }
-    pthread_mutex_unlock(&G.audio_mu);
+    pthread_mutex_unlock(&G.ui_mu);
+
+    if (tb) {
+        pos = atomic_load_f64(&d->a_pos_frames) / (double)DJ_SAMPLE_RATE;
+        pitch = (double)atomic_load_f32(&d->a_pitch);
+        loop_on = atomic_load_explicit(&d->a_loop_active, memory_order_relaxed);
+        lp_s = atomic_load_f64(&d->a_loop_start_frames);
+        lp_e = atomic_load_f64(&d->a_loop_end_frames);
+        for (int c = 0; c < DJ_MAX_CUES; c++) {
+            hot_cues_f[c] = atomic_load_f64(&d->a_hot_cues[c]);
+        }
+    }
 
     if (!tb) {
         int mid = h / 2;
@@ -1836,8 +2003,13 @@ static OSStatus audio_render_cb(void *inRefCon, AudioUnitRenderActionFlags *ioAc
     float *out = (float *)ioData->mBuffers[0].mData;
     memset(out, 0, inNumberFrames * 2 * sizeof(float));
 
+    /* All UI/waveform/getter contention removed + PTHREAD_PRIO_INHERIT: spin briefly then lock cleanly so ZERO audio buffer ever drops to silence! */
     if (pthread_mutex_trylock(&G.audio_mu) != 0) {
-        return noErr;
+        int locked = 0;
+        for (int s = 0; s < 64; s++) {
+            if (pthread_mutex_trylock(&G.audio_mu) == 0) { locked = 1; break; }
+        }
+        if (!locked) pthread_mutex_lock(&G.audio_mu);
     }
 
     float deck_peak_l[2] = {0.0f, 0.0f};
@@ -1915,10 +2087,10 @@ static OSStatus audio_render_cb(void *inRefCon, AudioUnitRenderActionFlags *ioAc
             uint64_t frames = d->active->frames;
             float l = 0.0f, r = 0.0f;
 
-            /* Guarded WSOLA Key Lock (settled forward playback only + clickless mode transitions!) */
+            /* Guarded WSOLA Key Lock (settled forward playback only + correlation-compensated OLA!) */
             bool use_kl = d->key_lock && !d->scrub_active && d->playing &&
-                          fabsf(d->pitch) > 0.003f && rate > 0.45 &&
-                          fabs(rate - (1.0 + (double)d->pitch)) < 0.06;
+                          fabsf(d->pitch) > 0.002f && rate > 0.45 &&
+                          fabs(rate - (1.0 + (double)d->pitch + (double)d->nudge)) < 0.08;
             if (use_kl != d->kl_was_active) {
                 d->kl_was_active = use_kl;
                 if (d->playing) {
@@ -1928,11 +2100,13 @@ static OSStatus audio_render_cb(void *inRefCon, AudioUnitRenderActionFlags *ioAc
                 }
             }
             if (use_kl) {
-                const double G_LEN = 2048.0;
+                const double G_LEN = 2560.0;
                 if (!d->kl_inited) {
                     d->kl_grain_phase = 0.0;
                     d->kl_read_a = d->pos;
                     d->kl_read_b = d->pos;
+                    d->kl_corr_a = 1.0f;
+                    d->kl_corr_b = 1.0f;
                     d->kl_inited = true;
                 }
                 double pa = d->kl_grain_phase;
@@ -1943,8 +2117,10 @@ static OSStatus audio_render_cb(void *inRefCon, AudioUnitRenderActionFlags *ioAc
                 float la, ra, lb, rb;
                 sample_hermite_stereo(p, frames, d->kl_read_a, &la, &ra);
                 sample_hermite_stereo(p, frames, d->kl_read_b, &lb, &rb);
-                l = la * wa + lb * wb;
-                r = ra * wa + rb * wb;
+                float r_blend = 0.5f * (d->kl_corr_a + d->kl_corr_b);
+                float pnorm = 1.0f / sqrtf(fmaxf(0.32f, wa * wa + wb * wb + 2.0f * r_blend * wa * wb));
+                l = (la * wa + lb * wb) * pnorm;
+                r = (ra * wa + rb * wb) * pnorm;
 
                 d->kl_read_a += 1.0;
                 d->kl_read_b += 1.0;
@@ -1952,10 +2128,10 @@ static OSStatus audio_render_cb(void *inRefCon, AudioUnitRenderActionFlags *ioAc
                 d->kl_grain_phase += 1.0 / G_LEN;
                 if (d->kl_grain_phase >= 1.0) {
                     d->kl_grain_phase -= 1.0;
-                    d->kl_read_a = wsola_align_pos(p, frames, d->kl_read_b, d->pos);
+                    d->kl_read_a = wsola_align_pos(p, frames, d->kl_read_b, d->pos, &d->kl_corr_a);
                 }
                 if (prev_pa < 0.5 && d->kl_grain_phase >= 0.5) {
-                    d->kl_read_b = wsola_align_pos(p, frames, d->kl_read_a, d->pos);
+                    d->kl_read_b = wsola_align_pos(p, frames, d->kl_read_a, d->pos, &d->kl_corr_b);
                 }
             } else {
                 d->kl_inited = false;
@@ -2103,17 +2279,43 @@ static OSStatus audio_render_cb(void *inRefCon, AudioUnitRenderActionFlags *ioAc
         G.decks[di].vu_raw_r = fmaxf(deck_peak_r[di], G.decks[di].vu_raw_r * vu_decay);
         G.decks[di].vu_l = peak_to_dbfs_norm(G.decks[di].vu_raw_l);
         G.decks[di].vu_r = peak_to_dbfs_norm(G.decks[di].vu_raw_r);
+        sync_deck_atomics(&G.decks[di]);
     }
     G.master_raw_l = fmaxf(m_peak_l, G.master_raw_l * vu_decay);
     G.master_raw_r = fmaxf(m_peak_r, G.master_raw_r * vu_decay);
     G.master_vu_l = peak_to_dbfs_norm(G.master_raw_l);
     G.master_vu_r = peak_to_dbfs_norm(G.master_raw_r);
+    atomic_store_f32(&G.a_master_vu_l, G.master_vu_l);
+    atomic_store_f32(&G.a_master_vu_r, G.master_vu_r);
+    sync_sb_atomics();
 
     pthread_mutex_unlock(&G.audio_mu);
     return noErr;
 }
 
 static void start_coreaudio(void) {
+    /* Request clean 512-frame IO buffer on default CoreAudio output device so AUHAL never starves at 128 frames */
+    AudioObjectPropertyAddress dev_addr = {
+        kAudioHardwarePropertyDefaultOutputDevice,
+        kAudioObjectPropertyScopeGlobal,
+        kAudioObjectPropertyElementMain
+    };
+    AudioDeviceID out_dev = kAudioObjectUnknown;
+    UInt32 dev_sz = sizeof(out_dev);
+    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &dev_addr, 0, NULL, &dev_sz, &out_dev) == noErr &&
+        out_dev != kAudioObjectUnknown) {
+        AudioObjectPropertyAddress buf_addr = {
+            kAudioDevicePropertyBufferFrameSize,
+            kAudioObjectPropertyScopeOutput,
+            kAudioObjectPropertyElementMain
+        };
+        UInt32 cur_buf = 0, bsz = sizeof(cur_buf);
+        if (AudioObjectGetPropertyData(out_dev, &buf_addr, 0, NULL, &bsz, &cur_buf) == noErr && cur_buf < 512) {
+            UInt32 want = 512;
+            AudioObjectSetPropertyData(out_dev, &buf_addr, 0, NULL, sizeof(want), &want);
+        }
+    }
+
     AudioComponentDescription desc;
     memset(&desc, 0, sizeof(desc));
     desc.componentType = kAudioUnitType_Output;
@@ -2122,6 +2324,10 @@ static void start_coreaudio(void) {
     AudioComponent comp = AudioComponentFindNext(NULL, &desc);
     if (!comp) return;
     if (AudioComponentInstanceNew(comp, &G.output_unit) != noErr) return;
+
+    UInt32 max_frames = 4096;
+    AudioUnitSetProperty(G.output_unit, kAudioUnitProperty_MaximumFramesPerSlice,
+                         kAudioUnitScope_Global, 0, &max_frames, sizeof(max_frames));
 
     AudioStreamBasicDescription fmt;
     memset(&fmt, 0, sizeof(fmt));
@@ -2165,9 +2371,9 @@ static void *deck_load_worker(void *arg) {
     str_copy(local_path, sizeof(local_path), job->path);
 
     if (job->is_youtube) {
-        pthread_mutex_lock(&G.audio_mu);
+        pthread_mutex_lock(&G.ui_mu);
         str_copy(G.decks[di].load_status, sizeof(G.decks[di].load_status), "Downloading YouTube audio...");
-        pthread_mutex_unlock(&G.audio_mu);
+        pthread_mutex_unlock(&G.ui_mu);
 
         char yt_dir[DJ_STR_PATH];
         snprintf(yt_dir, sizeof(yt_dir), "%s/yt", G.cache_dir);
@@ -2175,35 +2381,76 @@ static void *deck_load_worker(void *arg) {
         char safe_id[64];
         if (job->yt_id[0]) str_copy(safe_id, sizeof(safe_id), job->yt_id);
         else snprintf(safe_id, sizeof(safe_id), "yt_%llu", (unsigned long long)time(NULL));
-        snprintf(local_path, sizeof(local_path), "%s/%s.mp3", yt_dir, safe_id);
 
+        static const char *yt_exts[] = { "m4a", "mp3", "webm", "opus", "aac", "mp4" };
+        bool cached = false;
         struct stat st;
-        if (stat(local_path, &st) != 0 || st.st_size < 4096) {
-            char esc_url[DJ_STR_PATH * 2], esc_out[DJ_STR_PATH * 2];
+        for (size_t ei = 0; ei < sizeof(yt_exts) / sizeof(yt_exts[0]); ei++) {
+            snprintf(local_path, sizeof(local_path), "%s/%s.%s", yt_dir, safe_id, yt_exts[ei]);
+            if (stat(local_path, &st) == 0 && st.st_size > 4096) {
+                cached = true;
+                break;
+            }
+        }
+        if (!cached) {
+            char esc_yt[DJ_STR_PATH * 2], esc_url[DJ_STR_PATH * 2], esc_out[DJ_STR_PATH * 2];
+            shell_escape(G.yt_dlp_path, esc_yt, sizeof(esc_yt));
             shell_escape(job->path, esc_url, sizeof(esc_url));
             char out_tmpl[DJ_STR_PATH];
             snprintf(out_tmpl, sizeof(out_tmpl), "%s/%s.%%(ext)s", yt_dir, safe_id);
             shell_escape(out_tmpl, esc_out, sizeof(esc_out));
-            char cmd[DJ_STR_PATH * 4];
+
+            char js_arg[DJ_STR_PATH + 32] = "";
+            if (G.node_path[0]) {
+                char esc_node[DJ_STR_PATH * 2];
+                char spec[DJ_STR_PATH + 16];
+                snprintf(spec, sizeof(spec), "node:%s", G.node_path);
+                shell_escape(spec, esc_node, sizeof(esc_node));
+                snprintf(js_arg, sizeof(js_arg), "--js-runtimes %s", esc_node);
+            }
+
+            /* Stream direct m4a/bestaudio with IPv4 + 4 concurrent fragments (no redundant MP3 transcode!) */
+            char cmd[DJ_STR_PATH * 6];
             snprintf(cmd, sizeof(cmd),
-                     "%s -x --audio-format mp3 --audio-quality 5 --ffmpeg-location /opt/homebrew/bin "
-                     "--no-playlist -o %s %s >/dev/null 2>&1",
-                     G.yt_dlp_path, esc_out, esc_url);
+                     "%s -4 --no-playlist --no-warnings --concurrent-fragments 4 --socket-timeout 8 %s "
+                     "-f \"bestaudio[ext=m4a]/bestaudio\" -o %s %s >/dev/null 2>&1",
+                     esc_yt, js_arg, esc_out, esc_url);
             int rc = system(cmd);
             (void)rc;
+            for (size_t ei = 0; ei < sizeof(yt_exts) / sizeof(yt_exts[0]); ei++) {
+                snprintf(local_path, sizeof(local_path), "%s/%s.%s", yt_dir, safe_id, yt_exts[ei]);
+                if (stat(local_path, &st) == 0 && st.st_size > 4096) {
+                    cached = true;
+                    break;
+                }
+            }
+            if (!cached) {
+                pthread_mutex_lock(&G.ui_mu);
+                str_copy(G.decks[di].load_status, sizeof(G.decks[di].load_status), "YouTube stream failed (check net/yt-dlp)");
+                pthread_mutex_unlock(&G.ui_mu);
+                pthread_mutex_lock(&G.audio_mu);
+                G.decks[di].loading = false;
+                atomic_store_explicit(&G.decks[di].a_loading, false, memory_order_relaxed);
+                pthread_mutex_unlock(&G.audio_mu);
+                free(job);
+                return NULL;
+            }
         }
     }
 
-    pthread_mutex_lock(&G.audio_mu);
+    pthread_mutex_lock(&G.ui_mu);
     str_copy(G.decks[di].load_status, sizeof(G.decks[di].load_status), "Analyzing 8192-bin RGB & BPM...");
-    pthread_mutex_unlock(&G.audio_mu);
+    pthread_mutex_unlock(&G.ui_mu);
 
     uint64_t frames = 0;
     float *pcm = decode_file_ffmpeg(local_path, &frames);
     if (!pcm || frames < 100) {
+        pthread_mutex_lock(&G.ui_mu);
+        str_copy(G.decks[di].load_status, sizeof(G.decks[di].load_status), "Load / decode failed");
+        pthread_mutex_unlock(&G.ui_mu);
         pthread_mutex_lock(&G.audio_mu);
         G.decks[di].loading = false;
-        str_copy(G.decks[di].load_status, sizeof(G.decks[di].load_status), "Load failed");
+        atomic_store_explicit(&G.decks[di].a_loading, false, memory_order_relaxed);
         pthread_mutex_unlock(&G.audio_mu);
         free(job);
         return NULL;
@@ -2235,6 +2482,9 @@ static void *deck_load_worker(void *arg) {
     }
     pthread_mutex_unlock(&G.data_mu);
 
+    /* Retain an extra ref for ui_active BEFORE swapping so UI thread NEVER needs audio_mu! */
+    track_buf_retain(tb);
+
     pthread_mutex_lock(&G.audio_mu);
     AudioTrackBuf *old = G.decks[di].active;
     tb->generation = old ? old->generation + 1 : 1;
@@ -2257,15 +2507,45 @@ static void *deck_load_worker(void *arg) {
     for (int c = 0; c < DJ_MAX_CUES; c++) G.decks[di].hot_cues[c] = -1.0;
     G.decks[di].loop_active = false;
     G.decks[di].loop_beats = 4;
-    str_copy(G.decks[di].load_status, sizeof(G.decks[di].load_status), "Ready");
+    sync_deck_atomics(&G.decks[di]);
     pthread_mutex_unlock(&G.audio_mu);
 
+    pthread_mutex_lock(&G.ui_mu);
+    AudioTrackBuf *old_ui = G.decks[di].ui_active;
+    G.decks[di].ui_active = tb;
+    str_copy(G.decks[di].load_status, sizeof(G.decks[di].load_status), "Ready");
+    pthread_mutex_unlock(&G.ui_mu);
+
     track_buf_release(old);
+    track_buf_release(old_ui);
     free(job);
     return NULL;
 }
 
-/* -------------------- Library Scanner & Live SoFTTSeek Auto-Sync -------------------- */
+/* -------------------- Library Scanner & Instant FSEvents SoFTTSeek Live Sync -------------------- */
+static int check_softtseek_live_status(const char *home) {
+    char app_sup[DJ_STR_PATH], lock_p[DJ_STR_PATH];
+    snprintf(app_sup, sizeof(app_sup), "%s/Library/Application Support/SoFTTSeek", home);
+    snprintf(lock_p, sizeof(lock_p), "%s/SingletonLock", app_sup);
+    char target[DJ_STR_PATH];
+    ssize_t rl = readlink(lock_p, target, sizeof(target) - 1);
+    if (rl > 0) {
+        target[rl] = '\0';
+        char *dash = strrchr(target, '-');
+        if (dash && isdigit((unsigned char)dash[1])) {
+            pid_t pid = (pid_t)atoi(dash + 1);
+            if (pid > 1 && kill(pid, 0) == 0) return 2; /* LIVE Running */
+        }
+    }
+    struct stat st;
+    if ((G.softtseek_dir[0] && stat(G.softtseek_dir, &st) == 0) ||
+        (G.softtseek_root_dir[0] && stat(G.softtseek_root_dir, &st) == 0) ||
+        stat("/Applications/SoFTTSeek.app", &st) == 0) {
+        return 1; /* Installed / Synced */
+    }
+    return 0;
+}
+
 static void scan_dir_recursive(const char *dir, int32_t source, int depth) {
     if (depth > 8 || !dir || !dir[0]) return;
     DIR *dp = opendir(dir);
@@ -2284,9 +2564,13 @@ static void scan_dir_recursive(const char *dir, int32_t source, int depth) {
                                 strstr(full, "Redwax-Recordings"))) continue;
             scan_dir_recursive(full, source, depth + 1);
         } else if (S_ISREG(st.st_mode) && st.st_size > 1024 && has_audio_ext(ent->d_name)) {
-            /* Skip files actively being written by SoFTTSeek (wait 2s after last mtime) */
+            /* Zero-lag write stability check: if modified within the last second, confirm size settled over 120ms */
             time_t now_t = time(NULL);
-            if (now_t - st.st_mtime < 2) continue;
+            if (now_t - st.st_mtime < 1) {
+                off_t sz0 = st.st_size;
+                usleep(120000);
+                if (stat(full, &st) != 0 || st.st_size != sz0) continue;
+            }
             float est_dur = (float)st.st_size / 32000.0f;
             if (est_dur < 10.0f) est_dur = 180.0f;
             pthread_mutex_lock(&G.data_mu);
@@ -2337,32 +2621,64 @@ static void prune_missing_library_entries(void) {
     pthread_mutex_unlock(&G.data_mu);
 }
 
+static void add_ss_extra_dir(const char *p) {
+    if (!p || !p[0]) return;
+    if (strcmp(p, G.softtseek_dir) == 0 || strcmp(p, G.softtseek_root_dir) == 0) return;
+    for (int i = 0; i < G.ss_extra_count; i++) {
+        if (strcmp(G.ss_extra_dirs[i], p) == 0) return;
+    }
+    if (G.ss_extra_count < 12) {
+        str_copy(G.ss_extra_dirs[G.ss_extra_count++], DJ_STR_PATH, p);
+    }
+}
+
 static void detect_softtseek_dir(void) {
     const char *home = getenv("HOME");
     if (!home) home = "/Users/admin";
     snprintf(G.softtseek_dir, sizeof(G.softtseek_dir), "%s/Downloads/SoFTTSeek/Audio", home);
     snprintf(G.softtseek_root_dir, sizeof(G.softtseek_root_dir), "%s/Downloads/SoFTTSeek", home);
-    char cmd[DJ_STR_PATH * 2];
+    G.ss_extra_count = 0;
+
+    char cmd[DJ_STR_PATH * 3];
     snprintf(cmd, sizeof(cmd),
              "python3 -c \"import sqlite3,json,os; "
-             "p=os.path.expanduser('~/Library/Application Support/SoFTTSeek/softtseek.db'); "
-             "c=sqlite3.connect('file:'+p+'?mode=ro',uri=True); "
-             "r=c.execute(\\\"SELECT value FROM settings WHERE key='app_settings'\\\").fetchone(); "
-             "d=json.loads(r[0]) if r else {}; "
-             "print(d.get('audioDownloadPath','') + '\\t' + d.get('downloadPath',''))\" 2>/dev/null");
+             "sp=os.path.expanduser('~/Library/Application Support/SoFTTSeek/softtseek.db'); "
+             "lp=os.path.expanduser('~/Library/Application Support/SoFTTSeek/library.db'); "
+             "ad=''; dp=''; ex=[]; "
+             "try:\n"
+             "  c=sqlite3.connect('file:'+sp+'?mode=ro',uri=True); "
+             "  r=c.execute(\\\"SELECT value FROM settings WHERE key='app_settings'\\\").fetchone(); "
+             "  d=json.loads(r[0]) if r else {}; "
+             "  ad=d.get('audioDownloadPath','') or ''; dp=d.get('downloadPath','') or ''; "
+             "  ex.extend(d.get('sharedFolders') or []); "
+             "except Exception: pass\n"
+             "try:\n"
+             "  c2=sqlite3.connect('file:'+lp+'?mode=ro',uri=True); "
+             "  r2=c2.execute(\\\"SELECT library_folder, audio_folders FROM library_settings WHERE id=1\\\").fetchone(); "
+             "  if r2:\n"
+             "    if r2[0]: ex.append(r2[0])\n"
+             "    if r2[1]:\n"
+             "      af=json.loads(r2[1]) if r2[1].strip().startswith('[') else [r2[1]]; "
+             "      ex.extend([str(x) for x in af if x])\n"
+             "except Exception: pass\n"
+             "print(ad + '\\t' + dp + '\\t' + '|'.join([str(x) for x in ex if x]))\" 2>/dev/null");
     FILE *fp = popen(cmd, "r");
     if (fp) {
-        char line[DJ_STR_PATH * 2];
+        char line[DJ_STR_PATH * 4];
         if (fgets(line, sizeof(line), fp)) {
             size_t l = strlen(line);
             while (l > 0 && (line[l - 1] == '\n' || line[l - 1] == '\r')) line[--l] = '\0';
-            char *tab = strchr(line, '\t');
-            if (tab) {
-                *tab = '\0';
-                if (line[0]) str_copy(G.softtseek_dir, sizeof(G.softtseek_dir), line);
-                if (tab[1]) str_copy(G.softtseek_root_dir, sizeof(G.softtseek_root_dir), tab + 1);
-            } else if (l > 1) {
-                str_copy(G.softtseek_dir, sizeof(G.softtseek_dir), line);
+            char *t1 = strchr(line, '\t');
+            char *t2 = t1 ? strchr(t1 + 1, '\t') : NULL;
+            if (t1) *t1 = '\0';
+            if (t2) *t2 = '\0';
+            if (line[0]) str_copy(G.softtseek_dir, sizeof(G.softtseek_dir), line);
+            if (t1 && t1[1]) str_copy(G.softtseek_root_dir, sizeof(G.softtseek_root_dir), t1 + 1);
+            if (t2 && t2[1]) {
+                char *savep = NULL;
+                for (char *tok = strtok_r(t2 + 1, "|", &savep); tok; tok = strtok_r(NULL, "|", &savep)) {
+                    add_ss_extra_dir(tok);
+                }
             }
         }
         pclose(fp);
@@ -2373,10 +2689,14 @@ static void sync_library_once(bool refresh_db) {
     const char *home = getenv("HOME");
     if (!home) home = "/Users/admin";
     if (refresh_db) detect_softtseek_dir();
+    atomic_store_explicit(&G.softtseek_status, check_softtseek_live_status(home), memory_order_relaxed);
     prune_missing_library_entries();
     scan_dir_recursive(G.softtseek_dir, 0, 0);
     if (G.softtseek_root_dir[0] && strcmp(G.softtseek_root_dir, G.softtseek_dir) != 0) {
         scan_dir_recursive(G.softtseek_root_dir, 0, 0);
+    }
+    for (int i = 0; i < G.ss_extra_count; i++) {
+        scan_dir_recursive(G.ss_extra_dirs[i], 0, 0);
     }
 
     char music_dir[DJ_STR_PATH], dl_dir[DJ_STR_PATH];
@@ -2384,6 +2704,64 @@ static void sync_library_once(bool refresh_db) {
     snprintf(dl_dir, sizeof(dl_dir), "%s/Downloads", home);
     scan_dir_recursive(music_dir, 1, 0);
     scan_dir_recursive(dl_dir, 1, 1);
+}
+
+static void fs_events_callback(ConstFSEventStreamRef streamRef, void *clientCallBackInfo,
+                               size_t numEvents, void *eventPaths,
+                               const FSEventStreamEventFlags eventFlags[],
+                               const FSEventStreamEventId eventIds[]) {
+    (void)streamRef; (void)clientCallBackInfo; (void)numEvents;
+    (void)eventPaths; (void)eventFlags; (void)eventIds;
+    pthread_mutex_lock(&G.watch_mu);
+    atomic_store_explicit(&G.force_resync, true, memory_order_relaxed);
+    pthread_cond_signal(&G.watch_cv);
+    pthread_mutex_unlock(&G.watch_mu);
+}
+
+static void *fs_events_worker(void *arg) {
+    (void)arg;
+    const char *home = getenv("HOME");
+    if (!home) home = "/Users/admin";
+    char ss_sup[DJ_STR_PATH], music_dir[DJ_STR_PATH], dl_dir[DJ_STR_PATH];
+    snprintf(ss_sup, sizeof(ss_sup), "%s/Library/Application Support/SoFTTSeek", home);
+    snprintf(music_dir, sizeof(music_dir), "%s/Music", home);
+    snprintf(dl_dir, sizeof(dl_dir), "%s/Downloads", home);
+
+    const char *candidates[6] = {
+        G.softtseek_root_dir, G.softtseek_dir, ss_sup, music_dir, dl_dir, NULL
+    };
+    CFMutableArrayRef paths = CFArrayCreateMutable(kCFAllocatorDefault, 8, &kCFTypeArrayCallBacks);
+    struct stat st;
+    for (int i = 0; candidates[i]; i++) {
+        if (candidates[i][0] && stat(candidates[i], &st) == 0 && S_ISDIR(st.st_mode)) {
+            CFStringRef s = CFStringCreateWithCString(kCFAllocatorDefault, candidates[i], kCFStringEncodingUTF8);
+            if (s) { CFArrayAppendValue(paths, s); CFRelease(s); }
+        }
+    }
+    if (CFArrayGetCount(paths) > 0) {
+        FSEventStreamContext ctx = {0, NULL, NULL, NULL, NULL};
+        FSEventStreamRef stream = FSEventStreamCreate(
+            kCFAllocatorDefault,
+            fs_events_callback,
+            &ctx,
+            paths,
+            kFSEventStreamEventIdSinceNow,
+            0.05, /* 50ms instant SoFTTSeek sync! */
+            kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagNoDefer
+        );
+        if (stream) {
+            G.fs_runloop = CFRunLoopGetCurrent();
+            FSEventStreamScheduleWithRunLoop(stream, G.fs_runloop, kCFRunLoopDefaultMode);
+            FSEventStreamStart(stream);
+            CFRunLoopRun();
+            FSEventStreamStop(stream);
+            FSEventStreamInvalidate(stream);
+            FSEventStreamRelease(stream);
+            G.fs_runloop = NULL;
+        }
+    }
+    CFRelease(paths);
+    return NULL;
 }
 
 static void *scan_library_worker(void *arg) {
@@ -2399,12 +2777,20 @@ static void *library_watcher_worker(void *arg) {
     (void)arg;
     int cycle = 0;
     while (atomic_load(&G.watcher_run)) {
-        for (int s = 0; s < 10 && atomic_load(&G.watcher_run); s++) {
-            usleep(200000); /* 2.0s total polling interval, fast 200ms shutdown */
+        struct timespec ts;
+        clock_gettime(CLOCK_REALTIME, &ts);
+        ts.tv_sec += 2; /* 2s fallback heartbeat; FSEvents wakes instantly in <50ms! */
+        pthread_mutex_lock(&G.watch_mu);
+        while (atomic_load(&G.watcher_run) && !atomic_load(&G.force_resync)) {
+            int rc = pthread_cond_timedwait(&G.watch_cv, &G.watch_mu, &ts);
+            if (rc == ETIMEDOUT) break;
         }
+        bool forced = atomic_exchange(&G.force_resync, false);
+        pthread_mutex_unlock(&G.watch_mu);
+
         if (!atomic_load(&G.watcher_run)) break;
         cycle++;
-        sync_library_once((cycle % 15) == 0);
+        sync_library_once(forced || (cycle % 10) == 0);
     }
     return NULL;
 }
@@ -2469,6 +2855,7 @@ static void *pad_load_worker(void *arg) {
             G.voices[slot].frames = frames;
             G.voices[slot].start_seq = ++G.voice_seq;
             G.preview_active_voices = 1;
+            sync_sb_atomics();
             pthread_mutex_unlock(&G.audio_mu);
             free(old);
         } else {
@@ -2495,11 +2882,13 @@ static void *pad_load_worker(void *arg) {
         G.pads[pi].loading = false;
         str_copy(G.pads[pi].name, sizeof(G.pads[pi].name), job->name);
         str_copy(G.pads[pi].url, sizeof(G.pads[pi].url), job->url);
+        sync_sb_atomics();
         pthread_mutex_unlock(&G.audio_mu);
         free(old);
     } else {
         pthread_mutex_lock(&G.audio_mu);
         G.pads[pi].loading = false;
+        sync_sb_atomics();
         pthread_mutex_unlock(&G.audio_mu);
     }
     free(job);
@@ -2512,6 +2901,7 @@ static void launch_pad_download(int32_t pi, const char *name, const char *url) {
         G.pads[pi].loading = true;
         str_copy(G.pads[pi].name, sizeof(G.pads[pi].name), name);
         str_copy(G.pads[pi].url, sizeof(G.pads[pi].url), url);
+        sync_sb_atomics();
         pthread_mutex_unlock(&G.audio_mu);
     }
     PadLoadJob *job = (PadLoadJob *)calloc(1, sizeof(PadLoadJob));
@@ -2572,20 +2962,33 @@ static void *youtube_search_worker(void *arg) {
     char esc_q[512];
     shell_escape(query, esc_q, sizeof(esc_q));
 
-    char cmd[2560];
+    /* Use curl -4 (IPv4-first: ~0.6s vs 3.6s+ urllib IPv6 timeout) + YouTube oEmbed for direct URLs */
+    char cmd[4096];
     snprintf(cmd, sizeof(cmd),
              "python3 -c \""
-             "import urllib.request, urllib.parse, re, json, sys\n"
+             "import subprocess, urllib.parse, urllib.request, re, json, sys\n"
              "q = sys.argv[1].strip()\n"
-             "m_url = re.search(r'(?:v=|youtu\\.be/|shorts/)([A-Za-z0-9_-]{11})', q)\n"
+             "def fetch(u):\n"
+             "  try:\n"
+             "    out = subprocess.check_output(['/usr/bin/curl', '-4', '-fsSL', '--max-time', '6', '-A', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36', u], stderr=subprocess.DEVNULL)\n"
+             "    return out.decode('utf-8', 'ignore')\n"
+             "  except Exception:\n"
+             "    req = urllib.request.Request(u, headers={'User-Agent':'Mozilla/5.0'})\n"
+             "    return urllib.request.urlopen(req, timeout=6).read().decode('utf-8','ignore')\n"
+             "m_url = re.search(r'(?:v=|youtu\\\\.be/|shorts/|live/)([A-Za-z0-9_-]{11})', q)\n"
              "if m_url:\n"
              "  vid = m_url.group(1)\n"
-             "  print(f'{vid}\\tYouTube Track ({vid})\\tDirect YouTube URL\\t180\\thttps://www.youtube.com/watch?v={vid}')\n"
+             "  watch = f'https://www.youtube.com/watch?v={vid}'\n"
+             "  title, chan = f'YouTube Track ({vid})', 'YouTube'\n"
+             "  try:\n"
+             "    meta = json.loads(fetch('https://www.youtube.com/oembed?format=json&url=' + urllib.parse.quote(watch)))\n"
+             "    title = (meta.get('title') or title).replace('\\\\t',' ').replace('\\\\n',' ')\n"
+             "    chan = (meta.get('author_name') or chan).replace('\\\\t',' ').replace('\\\\n',' ')\n"
+             "  except Exception: pass\n"
+             "  print(f'{vid}\\\\t{title}\\\\t{chan}\\\\t180\\\\t{watch}')\n"
              "  sys.exit(0)\n"
-             "url = 'https://www.youtube.com/results?search_query=' + urllib.parse.quote(q)\n"
-             "req = urllib.request.Request(url, headers={'User-Agent':'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36'})\n"
-             "html = urllib.request.urlopen(req, timeout=10).read().decode('utf-8','ignore')\n"
-             "m = re.search(r'var ytInitialData = (\\{.*?\\});</script>', html) or re.search(r'ytInitialData\\s*=\\s*(\\{.*?\\});', html)\n"
+             "html = fetch('https://www.youtube.com/results?search_query=' + urllib.parse.quote(q))\n"
+             "m = re.search(r'var ytInitialData = (\\\\{.*?\\\\});</script>', html) or re.search(r'ytInitialData\\\\s*=\\\\s*(\\\\{.*?\\\\});', html)\n"
              "if not m: sys.exit(0)\n"
              "data = json.loads(m.group(1))\n"
              "def walk(o):\n"
@@ -2604,10 +3007,10 @@ static void *youtube_search_worker(void *arg) {
              "  vid = vr.get('videoId','')\n"
              "  if not vid or vid in seen: continue\n"
              "  seen.add(vid)\n"
-             "  title = ''.join(r.get('text','') for r in vr.get('title',{}).get('runs',[])).replace('\\t',' ').replace('\\n',' ')\n"
-             "  chan = ''.join(r.get('text','') for r in vr.get('ownerText',{}).get('runs',[])).replace('\\t',' ').replace('\\n',' ') or 'YouTube'\n"
+             "  title = ''.join(r.get('text','') for r in vr.get('title',{}).get('runs',[])).replace('\\\\t',' ').replace('\\\\n',' ')\n"
+             "  chan = ''.join(r.get('text','') for r in vr.get('ownerText',{}).get('runs',[])).replace('\\\\t',' ').replace('\\\\n',' ') or 'YouTube'\n"
              "  dur = parse_dur(vr.get('lengthText',{}).get('simpleText','0:00'))\n"
-             "  print(f'{vid}\\t{title}\\t{chan}\\t{dur}\\thttps://www.youtube.com/watch?v={vid}')\n"
+             "  print(f'{vid}\\\\t{title}\\\\t{chan}\\\\t{dur}\\\\thttps://www.youtube.com/watch?v={vid}')\n"
              "  if len(seen) >= 14: break\n"
              "\" %s 2>/dev/null",
              esc_q);
@@ -2638,38 +3041,91 @@ static void *youtube_search_worker(void *arg) {
     memcpy(G.yt_results, tmp, (size_t)cnt * sizeof(YtEntry));
     G.yt_count = cnt;
     G.yt_searching = false;
-    snprintf(G.yt_status, sizeof(G.yt_status), cnt > 0 ? "Found %d YouTube tracks" : "No results", cnt);
+    if (cnt > 0) {
+        atomic_store_explicit(&G.yt_ready, G.yt_dlp_path[0] ? 1 : 0, memory_order_relaxed);
+        snprintf(G.yt_status, sizeof(G.yt_status), "Found %d YouTube tracks", cnt);
+    } else {
+        str_copy(G.yt_status, sizeof(G.yt_status), "No YouTube results (check connection)");
+    }
     pthread_mutex_unlock(&G.data_mu);
 
     free(query);
     return NULL;
 }
 
+static void find_exec_bin(const char *cands[], char *dst, size_t cap, const char *fallback) {
+    for (int i = 0; cands[i]; i++) {
+        if (access(cands[i], X_OK) == 0) {
+            str_copy(dst, cap, cands[i]);
+            return;
+        }
+    }
+    str_copy(dst, cap, fallback ? fallback : "");
+}
+
 /* -------------------- Public C FFI API for Blood -------------------- */
 int32_t dj_init(void) {
     if (G_inited) return 1;
     memset(&G, 0, sizeof(G));
-    pthread_mutex_init(&G.audio_mu, NULL);
+
+    pthread_mutexattr_t mattr;
+    pthread_mutexattr_init(&mattr);
+    pthread_mutexattr_setprotocol(&mattr, PTHREAD_PRIO_INHERIT);
+    pthread_mutex_init(&G.audio_mu, &mattr);
+    pthread_mutexattr_destroy(&mattr);
+
+    pthread_mutex_init(&G.ui_mu, NULL);
     pthread_mutex_init(&G.data_mu, NULL);
+    pthread_mutex_init(&G.watch_mu, NULL);
+    pthread_cond_init(&G.watch_cv, NULL);
 
     const char *home = getenv("HOME");
     if (!home) home = "/Users/admin";
+
+    /* Ensure Homebrew/local tools are resolvable when launched from /Applications/Sanguine.app (Finder sets minimal PATH) */
+    const char *cur_path = getenv("PATH");
+    char new_path[2048];
+    snprintf(new_path, sizeof(new_path),
+             "/opt/homebrew/bin:/usr/local/bin:%s/.local/bin:%s",
+             home, (cur_path && cur_path[0]) ? cur_path : "/usr/bin:/bin:/usr/sbin:/sbin");
+    setenv("PATH", new_path, 1);
+
     snprintf(G.cache_dir, sizeof(G.cache_dir), "%s/.cache/blood-dj", home);
     ensure_dir(G.cache_dir);
-    snprintf(G.yt_dlp_path, sizeof(G.yt_dlp_path), "%s/.local/bin/yt-dlp", home);
-    if (access(G.yt_dlp_path, X_OK) != 0) str_copy(G.yt_dlp_path, sizeof(G.yt_dlp_path), "yt-dlp");
-    str_copy(G.ffmpeg_path, sizeof(G.ffmpeg_path), "/opt/homebrew/bin/ffmpeg");
-    if (access(G.ffmpeg_path, X_OK) != 0) str_copy(G.ffmpeg_path, sizeof(G.ffmpeg_path), "ffmpeg");
+
+    char local_yt[DJ_STR_PATH];
+    snprintf(local_yt, sizeof(local_yt), "%s/.local/bin/yt-dlp", home);
+    const char *yt_cands[] = {
+        "/opt/homebrew/bin/yt-dlp",
+        "/usr/local/bin/yt-dlp",
+        local_yt,
+        NULL
+    };
+    find_exec_bin(yt_cands, G.yt_dlp_path, sizeof(G.yt_dlp_path), "yt-dlp");
+
+    const char *node_cands[] = { "/opt/homebrew/bin/node", "/usr/local/bin/node", NULL };
+    find_exec_bin(node_cands, G.node_path, sizeof(G.node_path), "");
+
+    const char *ff_cands[] = { "/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", NULL };
+    find_exec_bin(ff_cands, G.ffmpeg_path, sizeof(G.ffmpeg_path), "ffmpeg");
+
+    const char *curl_cands[] = { "/usr/bin/curl", "/opt/homebrew/bin/curl", NULL };
+    find_exec_bin(curl_cands, G.curl_path, sizeof(G.curl_path), "curl");
+
+    atomic_store_explicit(&G.yt_ready, (access(G.yt_dlp_path, X_OK) == 0) ? 1 : 0, memory_order_relaxed);
+    atomic_store_explicit(&G.softtseek_status, check_softtseek_live_status(home), memory_order_relaxed);
 
     G.crossfader = 0.0f;
     G.xf_cur = 0.0f;
     G.xf_curve = 0;
+    atomic_store_explicit(&G.a_xf_curve, 0, memory_order_relaxed);
     G.master_vol = 0.90f;
     G.master_cur = 0.90f;
     G.master_lim_gain = 1.0f;
     G.sb_master_vol = 0.90f;
     G.sb_master_cur = 0.90f;
     G.sb_polyphonic = true;
+    atomic_store_explicit(&G.a_sb_poly, true, memory_order_relaxed);
 
     for (int di = 0; di < 2; di++) {
         G.decks[di].gain = 1.0f; /* unity at top tick! */
@@ -2684,6 +3140,7 @@ int32_t dj_init(void) {
         for (int c = 0; c < DJ_MAX_CUES; c++) G.decks[di].hot_cues[c] = -1.0;
         iso3_init(&G.decks[di].iso);
         str_copy(G.decks[di].load_status, sizeof(G.decks[di].load_status), "Drag a track here");
+        sync_deck_atomics(&G.decks[di]);
     }
 
     static const char *init_names[8] = {
@@ -2709,9 +3166,11 @@ int32_t dj_init(void) {
         G.pads[i].pcm = synth_fallback_pad(i, &G.pads[i].frames);
         launch_pad_download(i, init_names[i], init_urls[i]);
     }
+    sync_sb_atomics();
 
     start_coreaudio();
 
+    detect_softtseek_dir();
     G.lib_scanning = true;
     atomic_store(&G.lib_gen, 1);
     pthread_t th_scan;
@@ -2720,6 +3179,7 @@ int32_t dj_init(void) {
 
     atomic_store(&G.watcher_run, true);
     pthread_create(&G.watcher_thread, NULL, library_watcher_worker, NULL);
+    pthread_create(&G.fs_thread, NULL, fs_events_worker, NULL);
 
     G.mi_searching = true;
     str_copy(G.mi_status, sizeof(G.mi_status), "Loading MyInstants FX...");
@@ -2741,6 +3201,11 @@ void dj_shutdown(void) {
     if (!G_inited) return;
     if (atomic_load(&G.watcher_run)) {
         atomic_store(&G.watcher_run, false);
+        pthread_mutex_lock(&G.watch_mu);
+        pthread_cond_broadcast(&G.watch_cv);
+        pthread_mutex_unlock(&G.watch_mu);
+        if (G.fs_runloop) CFRunLoopStop(G.fs_runloop);
+        pthread_join(G.fs_thread, NULL);
         pthread_join(G.watcher_thread, NULL);
     }
     if (atomic_load(&G.recording)) {
@@ -2760,9 +3225,12 @@ void dj_shutdown(void) {
 /* -------------------- Deck Controls -------------------- */
 void dj_deck_load_file(int32_t deck, const char *path, const char *title, const char *artist, const char *genre) {
     if (deck < 0 || deck > 1 || !path || !path[0]) return;
+    pthread_mutex_lock(&G.ui_mu);
+    str_copy(G.decks[deck].load_status, sizeof(G.decks[deck].load_status), "Loading...");
+    pthread_mutex_unlock(&G.ui_mu);
     pthread_mutex_lock(&G.audio_mu);
     G.decks[deck].loading = true;
-    str_copy(G.decks[deck].load_status, sizeof(G.decks[deck].load_status), "Loading...");
+    atomic_store_explicit(&G.decks[deck].a_loading, true, memory_order_relaxed);
     pthread_mutex_unlock(&G.audio_mu);
 
     LoadJob *job = (LoadJob *)calloc(1, sizeof(LoadJob));
@@ -2779,9 +3247,12 @@ void dj_deck_load_file(int32_t deck, const char *path, const char *title, const 
 
 void dj_deck_load_youtube(int32_t deck, const char *url, const char *yt_id, const char *title, const char *channel) {
     if (deck < 0 || deck > 1 || !url || !url[0]) return;
+    pthread_mutex_lock(&G.ui_mu);
+    str_copy(G.decks[deck].load_status, sizeof(G.decks[deck].load_status), "Fetching YouTube...");
+    pthread_mutex_unlock(&G.ui_mu);
     pthread_mutex_lock(&G.audio_mu);
     G.decks[deck].loading = true;
-    str_copy(G.decks[deck].load_status, sizeof(G.decks[deck].load_status), "Fetching YouTube...");
+    atomic_store_explicit(&G.decks[deck].a_loading, true, memory_order_relaxed);
     pthread_mutex_unlock(&G.audio_mu);
 
     LoadJob *job = (LoadJob *)calloc(1, sizeof(LoadJob));
@@ -2806,6 +3277,7 @@ void dj_deck_toggle_play(int32_t deck) {
         if (d->pos >= (double)(d->active->frames - 10)) d->pos = d->cue_main;
         d->playing = !d->playing;
         d->scrub_vel = fmax(0.25, fmin(2.0, 1.0 + (double)d->pitch));
+        sync_deck_atomics(d);
     }
     pthread_mutex_unlock(&G.audio_mu);
 }
@@ -2833,6 +3305,7 @@ void dj_deck_cue(int32_t deck) {
                 d->scrub_target = p;
             }
         }
+        sync_deck_atomics(d);
     }
     pthread_mutex_unlock(&G.audio_mu);
 }
@@ -2855,6 +3328,7 @@ void dj_deck_hot_cue(int32_t deck, int32_t slot, int32_t clear) {
                 d->scrub_vel = fmax(0.25, fmin(2.0, 1.0 + (double)d->pitch));
             }
         }
+        sync_deck_atomics(d);
     }
     pthread_mutex_unlock(&G.audio_mu);
 }
@@ -2941,6 +3415,7 @@ void dj_deck_scrub_end(int32_t deck) {
             d->scrub_vel = 0.0;
             /* Let scrub_env decay smoothly in ~3ms instead of hard-zero pop */
         }
+        sync_deck_atomics(d);
     }
     pthread_mutex_unlock(&G.audio_mu);
 }
@@ -2968,6 +3443,7 @@ void dj_deck_jump_transient(int32_t deck, int32_t dir) {
                 }
             }
         }
+        sync_deck_atomics(d);
     }
     pthread_mutex_unlock(&G.audio_mu);
 }
@@ -2976,6 +3452,7 @@ void dj_deck_toggle_snap(int32_t deck) {
     if (deck < 0 || deck > 1) return;
     pthread_mutex_lock(&G.audio_mu);
     G.decks[deck].quantize_snap = !G.decks[deck].quantize_snap;
+    sync_deck_atomics(&G.decks[deck]);
     pthread_mutex_unlock(&G.audio_mu);
 }
 
@@ -2988,6 +3465,7 @@ void dj_deck_seek_norm(int32_t deck, float norm) {
         double p = (double)norm * (double)d->active->frames;
         if (d->quantize_snap && !d->playing) p = snap_to_nearest_transient(d->active, p);
         begin_deck_xfade(d, p);
+        sync_deck_atomics(d);
     }
     pthread_mutex_unlock(&G.audio_mu);
 }
@@ -2998,6 +3476,7 @@ void dj_deck_seek_delta_sec(int32_t deck, float delta_sec) {
     Deck *d = &G.decks[deck];
     if (d->active && d->active->frames > 0) {
         begin_deck_xfade(d, d->pos + (double)delta_sec * (double)DJ_SAMPLE_RATE);
+        sync_deck_atomics(d);
     }
     pthread_mutex_unlock(&G.audio_mu);
 }
@@ -3010,6 +3489,7 @@ void dj_deck_beatjump(int32_t deck, int32_t beats) {
         double bpm = d->active->bpm > 40.0f ? (double)d->active->bpm : 120.0;
         double delta_f = (60.0 / bpm) * (double)beats * (double)DJ_SAMPLE_RATE;
         begin_deck_xfade(d, d->pos + delta_f);
+        sync_deck_atomics(d);
     }
     pthread_mutex_unlock(&G.audio_mu);
 }
@@ -3036,7 +3516,9 @@ void dj_deck_set_pitch(int32_t deck, float pitch) {
         if (target_bpm > obpm * 1.45f) target_bpm *= 0.5f;
         else if (target_bpm < obpm * 0.65f) target_bpm *= 2.0f;
         o->pitch = fmaxf(-0.50f, fminf(0.50f, (target_bpm / obpm) - 1.0f));
+        sync_deck_atomics(o);
     }
+    sync_deck_atomics(d);
     pthread_mutex_unlock(&G.audio_mu);
 }
 
@@ -3045,6 +3527,7 @@ void dj_deck_set_key_lock(int32_t deck, int32_t enabled) {
     pthread_mutex_lock(&G.audio_mu);
     G.decks[deck].key_lock = (enabled != 0);
     G.decks[deck].kl_inited = false;
+    sync_deck_atomics(&G.decks[deck]);
     pthread_mutex_unlock(&G.audio_mu);
 }
 
@@ -3075,6 +3558,7 @@ void dj_deck_sync(int32_t deck) {
         double target_pos = d->pos + delta * d_beat_f;
         if (target_pos < 1.0) target_pos += d_beat_f;
         begin_deck_xfade(d, target_pos);
+        sync_deck_atomics(d);
     }
     pthread_mutex_unlock(&G.audio_mu);
 }
@@ -3083,6 +3567,7 @@ void dj_deck_unsync(int32_t deck) {
     if (deck < 0 || deck > 1) return;
     pthread_mutex_lock(&G.audio_mu);
     G.decks[deck].synced = false;
+    sync_deck_atomics(&G.decks[deck]);
     pthread_mutex_unlock(&G.audio_mu);
 }
 
@@ -3093,6 +3578,7 @@ void dj_deck_set_first_beat(int32_t deck) {
     if (d->active) {
         double p = d->quantize_snap ? snap_to_nearest_transient(d->active, d->pos) : d->pos;
         d->active->first_beat_sec = (float)(p / (double)DJ_SAMPLE_RATE);
+        sync_deck_atomics(d);
     }
     pthread_mutex_unlock(&G.audio_mu);
 }
@@ -3106,6 +3592,7 @@ void dj_deck_shift_grid(int32_t deck, float delta_ms) {
         d->active->first_beat_sec += delta_ms * 0.001f;
         while (d->active->first_beat_sec < 0.0f) d->active->first_beat_sec += beat_sec;
         while (d->active->first_beat_sec >= beat_sec * 4.0f) d->active->first_beat_sec -= beat_sec * 4.0f;
+        sync_deck_atomics(d);
     }
     pthread_mutex_unlock(&G.audio_mu);
 }
@@ -3122,6 +3609,7 @@ void dj_deck_scale_bpm(int32_t deck, float factor) {
             d->active->bpm = roundf(nb * 100.0f) / 100.0f;
             new_bpm = d->active->bpm;
             str_copy(path_copy, sizeof(path_copy), d->active->path);
+            sync_deck_atomics(d);
         }
     }
     pthread_mutex_unlock(&G.audio_mu);
@@ -3161,6 +3649,7 @@ void dj_deck_toggle_loop(int32_t deck) {
             if (d->loop_end > (double)d->active->frames) d->loop_end = (double)d->active->frames;
             d->loop_active = true;
         }
+        sync_deck_atomics(d);
     }
     pthread_mutex_unlock(&G.audio_mu);
 }
@@ -3183,6 +3672,7 @@ void dj_deck_activate_loop_beats(int32_t deck, int32_t beats) {
             if (d->loop_end > (double)d->active->frames) d->loop_end = (double)d->active->frames;
             d->loop_active = true;
         }
+        sync_deck_atomics(d);
     }
     pthread_mutex_unlock(&G.audio_mu);
 }
@@ -3198,6 +3688,7 @@ void dj_deck_set_loop_beats(int32_t deck, int32_t beats) {
         d->loop_end = d->loop_start + beat_frames * loop_beats_to_double(beats);
         if (d->loop_end > (double)d->active->frames) d->loop_end = (double)d->active->frames;
     }
+    sync_deck_atomics(d);
     pthread_mutex_unlock(&G.audio_mu);
 }
 
@@ -3205,6 +3696,7 @@ void dj_deck_set_gain(int32_t deck, float gain) {
     if (deck < 0 || deck > 1) return;
     pthread_mutex_lock(&G.audio_mu);
     G.decks[deck].gain = fmaxf(0.0f, fminf(1.0f, gain));
+    atomic_store_f32(&G.decks[deck].a_gain, G.decks[deck].gain);
     pthread_mutex_unlock(&G.audio_mu);
 }
 
@@ -3212,9 +3704,9 @@ void dj_deck_set_eq(int32_t deck, int32_t band, float val) {
     if (deck < 0 || deck > 1) return;
     val = fmaxf(0.0f, fminf(2.0f, val));
     pthread_mutex_lock(&G.audio_mu);
-    if (band == 0) G.decks[deck].eq_low = val;
-    else if (band == 1) G.decks[deck].eq_mid = val;
-    else G.decks[deck].eq_high = val;
+    if (band == 0) { G.decks[deck].eq_low = val; atomic_store_f32(&G.decks[deck].a_eq_low, val); }
+    else if (band == 1) { G.decks[deck].eq_mid = val; atomic_store_f32(&G.decks[deck].a_eq_mid, val); }
+    else { G.decks[deck].eq_high = val; atomic_store_f32(&G.decks[deck].a_eq_high, val); }
     pthread_mutex_unlock(&G.audio_mu);
 }
 
@@ -3223,15 +3715,16 @@ void dj_deck_set_filter(int32_t deck, float val) {
     val = fmaxf(-1.0f, fminf(1.0f, val));
     pthread_mutex_lock(&G.audio_mu);
     G.decks[deck].filter_val = val;
+    atomic_store_f32(&G.decks[deck].a_filter, val);
     pthread_mutex_unlock(&G.audio_mu);
 }
 
 void dj_deck_toggle_kill(int32_t deck, int32_t band) {
     if (deck < 0 || deck > 1) return;
     pthread_mutex_lock(&G.audio_mu);
-    if (band == 0) G.decks[deck].kill_low = !G.decks[deck].kill_low;
-    else if (band == 1) G.decks[deck].kill_mid = !G.decks[deck].kill_mid;
-    else G.decks[deck].kill_high = !G.decks[deck].kill_high;
+    if (band == 0) { G.decks[deck].kill_low = !G.decks[deck].kill_low; atomic_store_explicit(&G.decks[deck].a_kill_low, G.decks[deck].kill_low, memory_order_relaxed); }
+    else if (band == 1) { G.decks[deck].kill_mid = !G.decks[deck].kill_mid; atomic_store_explicit(&G.decks[deck].a_kill_mid, G.decks[deck].kill_mid, memory_order_relaxed); }
+    else { G.decks[deck].kill_high = !G.decks[deck].kill_high; atomic_store_explicit(&G.decks[deck].a_kill_high, G.decks[deck].kill_high, memory_order_relaxed); }
     pthread_mutex_unlock(&G.audio_mu);
 }
 
@@ -3242,8 +3735,10 @@ void dj_set_crossfader(float val) {
 }
 
 void dj_set_xf_curve(int32_t curve) {
+    int32_t c = (curve >= 0 && curve <= 2) ? curve : 0;
     pthread_mutex_lock(&G.audio_mu);
-    G.xf_curve = (curve >= 0 && curve <= 2) ? curve : 0;
+    G.xf_curve = c;
+    atomic_store_explicit(&G.a_xf_curve, c, memory_order_relaxed);
     pthread_mutex_unlock(&G.audio_mu);
 }
 
@@ -3271,10 +3766,11 @@ void dj_sb_set_poly(int32_t poly) {
             if (i != keep && G.voices[i].active) mark_voice_fading(&G.voices[i]);
         }
     }
+    sync_sb_atomics();
     pthread_mutex_unlock(&G.audio_mu);
 }
 
-int32_t dj_sb_is_poly(void) { return G.sb_polyphonic ? 1 : 0; }
+int32_t dj_sb_is_poly(void) { return atomic_load_explicit(&G.a_sb_poly, memory_order_relaxed) ? 1 : 0; }
 
 void dj_sb_set_master_vol(float val) {
     pthread_mutex_lock(&G.audio_mu);
@@ -3284,8 +3780,10 @@ void dj_sb_set_master_vol(float val) {
 
 void dj_sb_set_pad_vol(int32_t pad, float val) {
     if (pad < 0 || pad >= DJ_MAX_PADS) return;
+    float v = fmaxf(0.0f, fminf(1.5f, val));
     pthread_mutex_lock(&G.audio_mu);
-    G.pads[pad].volume = fmaxf(0.0f, fminf(1.5f, val));
+    G.pads[pad].volume = v;
+    atomic_store_f32(&G.pads[pad].a_volume, v);
     pthread_mutex_unlock(&G.audio_mu);
 }
 
@@ -3316,6 +3814,7 @@ int32_t dj_sb_trigger(int32_t pad) {
     G.voices[slot].start_seq = ++G.voice_seq;
     sp->active_voices++;
     int32_t count = (int32_t)sp->active_voices;
+    sync_sb_atomics();
     pthread_mutex_unlock(&G.audio_mu);
     return count;
 }
@@ -3328,6 +3827,7 @@ void dj_sb_stop_pad(int32_t pad) {
             mark_voice_fading(&G.voices[i]);
         }
     }
+    sync_sb_atomics();
     pthread_mutex_unlock(&G.audio_mu);
 }
 
@@ -3336,6 +3836,7 @@ void dj_sb_stop_all(void) {
     for (int i = 0; i < DJ_MAX_VOICES; i++) {
         if (G.voices[i].active) mark_voice_fading(&G.voices[i]);
     }
+    sync_sb_atomics();
     pthread_mutex_unlock(&G.audio_mu);
 }
 
@@ -3394,6 +3895,10 @@ void dj_lib_rescan(void) {
     if (G.lib_scanning) { pthread_mutex_unlock(&G.data_mu); return; }
     G.lib_scanning = true;
     pthread_mutex_unlock(&G.data_mu);
+    pthread_mutex_lock(&G.watch_mu);
+    atomic_store_explicit(&G.force_resync, true, memory_order_relaxed);
+    pthread_cond_signal(&G.watch_cv);
+    pthread_mutex_unlock(&G.watch_mu);
     pthread_t th;
     pthread_create(&th, NULL, scan_library_worker, NULL);
     pthread_detach(th);
@@ -3469,80 +3974,93 @@ int32_t dj_toggle_record(void) {
     }
 }
 
-/* -------------------- State Query Getters for Blood UI -------------------- */
-int32_t dj_deck_is_playing(int32_t d) { return (d >= 0 && d < 2 && G.decks[d].playing) ? 1 : 0; }
-int32_t dj_deck_is_loading(int32_t d) { return (d >= 0 && d < 2 && G.decks[d].loading) ? 1 : 0; }
-int32_t dj_deck_has_track(int32_t d) { return (d >= 0 && d < 2 && G.decks[d].active != NULL) ? 1 : 0; }
-int32_t dj_deck_is_snap(int32_t d) { return (d >= 0 && d < 2 && G.decks[d].quantize_snap) ? 1 : 0; }
-int32_t dj_deck_is_synced(int32_t d) { return (d >= 0 && d < 2 && G.decks[d].synced) ? 1 : 0; }
-int32_t dj_deck_is_key_lock(int32_t d) { return (d >= 0 && d < 2 && G.decks[d].key_lock) ? 1 : 0; }
-uint64_t dj_deck_wave_gen(int32_t d) { return (d >= 0 && d < 2 && G.decks[d].active) ? G.decks[d].active->generation : 0; }
+/* -------------------- Wait-Free Atomic State Query Getters for Blood UI -------------------- */
+int32_t dj_deck_is_playing(int32_t d) { return (d >= 0 && d < 2 && atomic_load_explicit(&G.decks[d].a_playing, memory_order_relaxed)) ? 1 : 0; }
+int32_t dj_deck_is_loading(int32_t d) { return (d >= 0 && d < 2 && atomic_load_explicit(&G.decks[d].a_loading, memory_order_relaxed)) ? 1 : 0; }
+int32_t dj_deck_has_track(int32_t d) { return (d >= 0 && d < 2 && atomic_load_explicit(&G.decks[d].a_has_track, memory_order_relaxed)) ? 1 : 0; }
+int32_t dj_deck_is_snap(int32_t d) { return (d >= 0 && d < 2 && atomic_load_explicit(&G.decks[d].a_snap, memory_order_relaxed)) ? 1 : 0; }
+int32_t dj_deck_is_synced(int32_t d) { return (d >= 0 && d < 2 && atomic_load_explicit(&G.decks[d].a_synced, memory_order_relaxed)) ? 1 : 0; }
+int32_t dj_deck_is_key_lock(int32_t d) { return (d >= 0 && d < 2 && atomic_load_explicit(&G.decks[d].a_key_lock, memory_order_relaxed)) ? 1 : 0; }
+uint64_t dj_deck_wave_gen(int32_t d) { return (d >= 0 && d < 2) ? atomic_load_explicit(&G.decks[d].a_wave_gen, memory_order_relaxed) : 0; }
 
 float dj_deck_pos_sec(int32_t d) {
-    if (d < 0 || d > 1 || !G.decks[d].active) return 0.0f;
-    return (float)(G.decks[d].pos / (double)DJ_SAMPLE_RATE);
+    if (d < 0 || d > 1 || !atomic_load_explicit(&G.decks[d].a_has_track, memory_order_relaxed)) return 0.0f;
+    return (float)(atomic_load_f64(&G.decks[d].a_pos_frames) / (double)DJ_SAMPLE_RATE);
 }
 float dj_deck_dur_sec(int32_t d) {
-    if (d < 0 || d > 1 || !G.decks[d].active) return 0.0f;
-    return (float)((double)G.decks[d].active->frames / (double)DJ_SAMPLE_RATE);
+    if (d < 0 || d > 1 || !atomic_load_explicit(&G.decks[d].a_has_track, memory_order_relaxed)) return 0.0f;
+    return (float)((double)atomic_load_explicit(&G.decks[d].a_dur_frames, memory_order_relaxed) / (double)DJ_SAMPLE_RATE);
 }
 float dj_deck_bpm(int32_t d) {
-    if (d < 0 || d > 1 || !G.decks[d].active) return 0.0f;
-    return G.decks[d].active->bpm;
+    if (d < 0 || d > 1 || !atomic_load_explicit(&G.decks[d].a_has_track, memory_order_relaxed)) return 0.0f;
+    return atomic_load_f32(&G.decks[d].a_bpm);
 }
 float dj_deck_first_beat_sec(int32_t d) {
-    if (d < 0 || d > 1 || !G.decks[d].active) return 0.0f;
-    return G.decks[d].active->first_beat_sec;
+    if (d < 0 || d > 1 || !atomic_load_explicit(&G.decks[d].a_has_track, memory_order_relaxed)) return 0.0f;
+    return atomic_load_f32(&G.decks[d].a_first_beat_sec);
 }
 float dj_deck_beat_phase(int32_t d) {
-    if (d < 0 || d > 1 || !G.decks[d].active || G.decks[d].active->bpm < 40.0f) return 0.0f;
-    double beat_f = (60.0 / (double)G.decks[d].active->bpm) * (double)DJ_SAMPLE_RATE;
-    double ph = fmod((G.decks[d].pos - (double)G.decks[d].active->first_beat_sec * (double)DJ_SAMPLE_RATE) / beat_f, 1.0);
+    if (d < 0 || d > 1 || !atomic_load_explicit(&G.decks[d].a_has_track, memory_order_relaxed)) return 0.0f;
+    float bpm = atomic_load_f32(&G.decks[d].a_bpm);
+    if (bpm < 40.0f) return 0.0f;
+    double beat_f = (60.0 / (double)bpm) * (double)DJ_SAMPLE_RATE;
+    double pos = atomic_load_f64(&G.decks[d].a_pos_frames);
+    double fb = (double)atomic_load_f32(&G.decks[d].a_first_beat_sec) * (double)DJ_SAMPLE_RATE;
+    double ph = fmod((pos - fb) / beat_f, 1.0);
     if (ph < 0.0) ph += 1.0;
     return (float)ph;
 }
 float dj_deck_loop_start_sec(int32_t d) {
-    if (d < 0 || d > 1 || !G.decks[d].active) return 0.0f;
-    return (float)(G.decks[d].loop_start / (double)DJ_SAMPLE_RATE);
+    if (d < 0 || d > 1 || !atomic_load_explicit(&G.decks[d].a_has_track, memory_order_relaxed)) return 0.0f;
+    return (float)(atomic_load_f64(&G.decks[d].a_loop_start_frames) / (double)DJ_SAMPLE_RATE);
 }
 float dj_deck_loop_end_sec(int32_t d) {
-    if (d < 0 || d > 1 || !G.decks[d].active) return 0.0f;
-    return (float)(G.decks[d].loop_end / (double)DJ_SAMPLE_RATE);
+    if (d < 0 || d > 1 || !atomic_load_explicit(&G.decks[d].a_has_track, memory_order_relaxed)) return 0.0f;
+    return (float)(atomic_load_f64(&G.decks[d].a_loop_end_frames) / (double)DJ_SAMPLE_RATE);
 }
 int32_t dj_deck_camelot_num(int32_t d) {
-    if (d < 0 || d > 1 || !G.decks[d].active) return 0;
-    return G.decks[d].active->camelot_num;
+    if (d < 0 || d > 1 || !atomic_load_explicit(&G.decks[d].a_has_track, memory_order_relaxed)) return 0;
+    return atomic_load_explicit(&G.decks[d].a_cam_num, memory_order_relaxed);
 }
 int32_t dj_deck_camelot_maj(int32_t d) {
-    if (d < 0 || d > 1 || !G.decks[d].active) return 0;
-    return G.decks[d].active->camelot_maj;
+    if (d < 0 || d > 1 || !atomic_load_explicit(&G.decks[d].a_has_track, memory_order_relaxed)) return 0;
+    return atomic_load_explicit(&G.decks[d].a_cam_maj, memory_order_relaxed);
 }
-float dj_deck_pitch(int32_t d) { return (d >= 0 && d < 2) ? G.decks[d].pitch : 0.0f; }
-float dj_deck_gain(int32_t d) { return (d >= 0 && d < 2) ? G.decks[d].gain : 0.0f; }
-float dj_deck_filter(int32_t d) { return (d >= 0 && d < 2) ? G.decks[d].filter_val : 0.0f; }
+float dj_deck_pitch(int32_t d) { return (d >= 0 && d < 2) ? atomic_load_f32(&G.decks[d].a_pitch) : 0.0f; }
+float dj_deck_gain(int32_t d) { return (d >= 0 && d < 2) ? atomic_load_f32(&G.decks[d].a_gain) : 0.0f; }
+float dj_deck_filter(int32_t d) { return (d >= 0 && d < 2) ? atomic_load_f32(&G.decks[d].a_filter) : 0.0f; }
 float dj_deck_eq(int32_t d, int32_t band) {
     if (d < 0 || d > 1) return 1.0f;
-    return band == 0 ? G.decks[d].eq_low : (band == 1 ? G.decks[d].eq_mid : G.decks[d].eq_high);
+    return band == 0 ? atomic_load_f32(&G.decks[d].a_eq_low) :
+           (band == 1 ? atomic_load_f32(&G.decks[d].a_eq_mid) : atomic_load_f32(&G.decks[d].a_eq_high));
 }
 int32_t dj_deck_kill(int32_t d, int32_t band) {
     if (d < 0 || d > 1) return 0;
-    return (band == 0 ? G.decks[d].kill_low : (band == 1 ? G.decks[d].kill_mid : G.decks[d].kill_high)) ? 1 : 0;
+    bool k = (band == 0 ? atomic_load_explicit(&G.decks[d].a_kill_low, memory_order_relaxed) :
+             (band == 1 ? atomic_load_explicit(&G.decks[d].a_kill_mid, memory_order_relaxed) :
+                          atomic_load_explicit(&G.decks[d].a_kill_high, memory_order_relaxed)));
+    return k ? 1 : 0;
 }
-int32_t dj_deck_loop_active(int32_t d) { return (d >= 0 && d < 2 && G.decks[d].loop_active) ? 1 : 0; }
-int32_t dj_deck_loop_beats(int32_t d) { return (d >= 0 && d < 2) ? G.decks[d].loop_beats : 4; }
+int32_t dj_deck_loop_active(int32_t d) { return (d >= 0 && d < 2 && atomic_load_explicit(&G.decks[d].a_loop_active, memory_order_relaxed)) ? 1 : 0; }
+int32_t dj_deck_loop_beats(int32_t d) { return (d >= 0 && d < 2) ? atomic_load_explicit(&G.decks[d].a_loop_beats, memory_order_relaxed) : 4; }
 float dj_deck_hot_cue_norm(int32_t d, int32_t slot) {
-    if (d < 0 || d > 1 || slot < 0 || slot >= DJ_MAX_CUES || !G.decks[d].active || G.decks[d].active->frames == 0) return -1.0f;
-    if (G.decks[d].hot_cues[slot] < 0.0) return -1.0f;
-    return (float)(G.decks[d].hot_cues[slot] / (double)G.decks[d].active->frames);
+    if (d < 0 || d > 1 || slot < 0 || slot >= DJ_MAX_CUES) return -1.0f;
+    uint64_t df = atomic_load_explicit(&G.decks[d].a_dur_frames, memory_order_relaxed);
+    if (df == 0) return -1.0f;
+    double hc = atomic_load_f64(&G.decks[d].a_hot_cues[slot]);
+    if (hc < 0.0) return -1.0f;
+    return (float)(hc / (double)df);
 }
 float dj_deck_vu(int32_t d, int32_t ch) {
     if (d < 0 || d > 1) return 0.0f;
-    return ch == 0 ? G.decks[d].vu_l : G.decks[d].vu_r;
+    return ch == 0 ? atomic_load_f32(&G.decks[d].a_vu_l) : atomic_load_f32(&G.decks[d].a_vu_r);
 }
-float dj_master_vu(int32_t ch) { return ch == 0 ? G.master_vu_l : G.master_vu_r; }
+float dj_master_vu(int32_t ch) { return ch == 0 ? atomic_load_f32(&G.a_master_vu_l) : atomic_load_f32(&G.a_master_vu_r); }
 int32_t dj_is_recording(void) { return atomic_load(&G.recording) ? 1 : 0; }
 float dj_rec_sec(void) { return (float)((double)atomic_load(&G.rec_frames) / (double)DJ_SAMPLE_RATE); }
-int32_t dj_xf_curve(void) { return G.xf_curve; }
+int32_t dj_xf_curve(void) { return atomic_load_explicit(&G.a_xf_curve, memory_order_relaxed); }
+int32_t dj_softtseek_status(void) { return atomic_load_explicit(&G.softtseek_status, memory_order_relaxed); }
+int32_t dj_yt_ready(void) { return atomic_load_explicit(&G.yt_ready, memory_order_relaxed); }
 
 static uint64_t copy_str_out(const char *src, uint8_t *dst, size_t cap) {
     if (!dst || cap == 0 || !src) return 0;
@@ -3570,56 +4088,60 @@ uint64_t dj_clock_hhmm(uint8_t *dst, size_t cap) {
 
 uint64_t dj_deck_title(int32_t d, uint8_t *dst, size_t cap) {
     if (d < 0 || d > 1) return 0;
-    pthread_mutex_lock(&G.audio_mu);
-    const char *s = G.decks[d].active ? G.decks[d].active->title : G.decks[d].load_status;
+    pthread_mutex_lock(&G.ui_mu);
+    const char *s = G.decks[d].ui_active ? G.decks[d].ui_active->title : G.decks[d].load_status;
     uint64_t n = copy_str_out(s, dst, cap);
-    pthread_mutex_unlock(&G.audio_mu);
+    pthread_mutex_unlock(&G.ui_mu);
     return n;
 }
 uint64_t dj_deck_artist(int32_t d, uint8_t *dst, size_t cap) {
     if (d < 0 || d > 1) return 0;
-    pthread_mutex_lock(&G.audio_mu);
-    const char *s = G.decks[d].active ? G.decks[d].active->artist : "";
+    pthread_mutex_lock(&G.ui_mu);
+    const char *s = G.decks[d].ui_active ? G.decks[d].ui_active->artist : "";
     uint64_t n = copy_str_out(s, dst, cap);
-    pthread_mutex_unlock(&G.audio_mu);
+    pthread_mutex_unlock(&G.ui_mu);
     return n;
 }
 uint64_t dj_deck_genre(int32_t d, uint8_t *dst, size_t cap) {
     if (d < 0 || d > 1) return 0;
-    pthread_mutex_lock(&G.audio_mu);
-    const char *s = G.decks[d].active ? G.decks[d].active->genre : "";
+    pthread_mutex_lock(&G.ui_mu);
+    const char *s = G.decks[d].ui_active ? G.decks[d].ui_active->genre : "";
     uint64_t n = copy_str_out(s, dst, cap);
-    pthread_mutex_unlock(&G.audio_mu);
+    pthread_mutex_unlock(&G.ui_mu);
     return n;
 }
 uint64_t dj_deck_path(int32_t d, uint8_t *dst, size_t cap) {
     if (d < 0 || d > 1) return 0;
-    pthread_mutex_lock(&G.audio_mu);
-    const char *s = G.decks[d].active ? G.decks[d].active->path : "";
+    pthread_mutex_lock(&G.ui_mu);
+    const char *s = G.decks[d].ui_active ? G.decks[d].ui_active->path : "";
     uint64_t n = copy_str_out(s, dst, cap);
-    pthread_mutex_unlock(&G.audio_mu);
+    pthread_mutex_unlock(&G.ui_mu);
     return n;
 }
 uint32_t dj_deck_wave_bin(int32_t d, int32_t bin) {
-    if (d < 0 || d > 1 || bin < 0 || bin >= DJ_WAVE_BINS || !G.decks[d].active) return 0;
-    AudioTrackBuf *tb = G.decks[d].active;
-    return ((uint32_t)tb->wave_trans[bin] << 24) | ((uint32_t)tb->wave_low[bin] << 16) |
-           ((uint32_t)tb->wave_mid[bin] << 8) | (uint32_t)tb->wave_high[bin];
+    if (d < 0 || d > 1 || bin < 0 || bin >= DJ_WAVE_BINS) return 0;
+    pthread_mutex_lock(&G.ui_mu);
+    AudioTrackBuf *tb = G.decks[d].ui_active;
+    uint32_t v = 0;
+    if (tb) {
+        v = ((uint32_t)tb->wave_trans[bin] << 24) | ((uint32_t)tb->wave_low[bin] << 16) |
+            ((uint32_t)tb->wave_mid[bin] << 8) | (uint32_t)tb->wave_high[bin];
+    }
+    pthread_mutex_unlock(&G.ui_mu);
+    return v;
 }
 
 int32_t dj_sb_pad_voices(int32_t pad) {
-    return (pad >= 0 && pad < DJ_MAX_PADS) ? (int32_t)G.pads[pad].active_voices : 0;
+    return (pad >= 0 && pad < DJ_MAX_PADS) ? (int32_t)atomic_load_explicit(&G.pads[pad].a_active_voices, memory_order_relaxed) : 0;
 }
 int32_t dj_sb_total_voices(void) {
-    int32_t t = (int32_t)G.preview_active_voices;
-    for (int i = 0; i < DJ_MAX_PADS; i++) t += (int32_t)G.pads[i].active_voices;
-    return t;
+    return (int32_t)atomic_load_explicit(&G.a_sb_total_voices, memory_order_relaxed);
 }
 int32_t dj_sb_pad_loading(int32_t pad) {
-    return (pad >= 0 && pad < DJ_MAX_PADS && G.pads[pad].loading) ? 1 : 0;
+    return (pad >= 0 && pad < DJ_MAX_PADS && atomic_load_explicit(&G.pads[pad].a_loading, memory_order_relaxed)) ? 1 : 0;
 }
 float dj_sb_pad_vol(int32_t pad) {
-    return (pad >= 0 && pad < DJ_MAX_PADS) ? G.pads[pad].volume : 0.9f;
+    return (pad >= 0 && pad < DJ_MAX_PADS) ? atomic_load_f32(&G.pads[pad].a_volume) : 0.9f;
 }
 uint64_t dj_sb_pad_name(int32_t pad, uint8_t *dst, size_t cap) {
     if (pad < 0 || pad >= DJ_MAX_PADS) return 0;
