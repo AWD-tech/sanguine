@@ -179,15 +179,15 @@ priv fn draw_hw_hslider(
 }
 
 // =========================================================================
-// 1. UNIFIED 38pt SERATO ANODIZED TOP BAR (0.0pt Dead-Center Brand + Live Clock!)
+// 1. UNIFIED 55pt SERATO TOP BAR (Traffic-Light Aligned + Dead-Center Brand!)
 // =========================================================================
-priv fn draw_unified_topbar(s: AppState, mut v: ui.View<Msg>) {
-    let narrow = s.win_w < 1340.0
+priv fn draw_unified_topbar(s: AppState, vw: f32, mut v: ui.View<Msg>) {
+    let narrow = vw < 1360.0
     let bar_st = v.style(ui.Style {}.with_bg(c_topbar()).with_pad_xy(10.0, 0.0))
     let sep_st = v.style(ui.Style {}.with_bg(c_border()))
 
-    v.col("topbar-wrap", ui.Box { w: .Fill, h: .Fixed { pt: 38.0 }, gap: 0.0 }) { mut v =>
-        v.row("topbar", ui.Box { style: bar_st, w: .Fill, h: .Fixed { pt: 37.0 }, align: .Center, justify: .SpaceBetween, gap: if narrow { 4.0 } else { 8.0 } }) { mut v =>
+    v.col("topbar-wrap", ui.Box { w: .Fill, h: .Fixed { pt: 55.0 }, gap: 0.0 }) { mut v =>
+        v.row("topbar", ui.Box { style: bar_st, w: .Fill, h: .Fixed { pt: 54.0 }, align: .Center, justify: .SpaceBetween, gap: if narrow { 4.0 } else { 8.0 } }) { mut v =>
             // LEFT ZONE (symmetric .Fill with internal 68pt traffic-light spacer -> exact 50.0% center!)
             v.row("tb-l", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .Start, gap: if narrow { 5.0 } else { 7.0 } }) { mut v =>
                 v.spacer("tl-clear", .Fixed { pt: 68.0 }, .Fixed { pt: 1.0 })
@@ -388,10 +388,10 @@ priv fn draw_deck_header(deck_idx: i32, d: DeckUi, ov_img: ui.ImageId, ov_w: f32
                 }
             }
 
-            // Exact 1:1 Overview Waveform (Direct clickless SeekNorm on click & drag, ZERO side gutters!)
+            // Exact 1:1 Responsive Overview Waveform (ZERO overflow during live resize!)
             let ov_box = v.style(ui.Style {}.with_bg(c_black()).with_border(1.0, c_border_sub()).with_radius(2.0))
             v.row("ov-wrap-${tag}", ui.Box { style: ov_box, w: .Fill, h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center }) { mut v =>
-                v.row("ov-hit-${tag}", ui.Box { w: .Fixed { pt: ov_w }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center }) { mut v =>
+                v.row("ov-hit-${tag}", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center }) { mut v =>
                     v.on_drag { ev =>
                         if ev.rect.w > 1.0 {
                             let r = (ev.x - ev.rect.x) / ev.rect.w
@@ -404,6 +404,8 @@ priv fn draw_deck_header(deck_idx: i32, d: DeckUi, ov_img: ui.ImageId, ov_w: f32
                     }
                     if !ov_img.is_none() {
                         v.image("ov-img-${tag}", ui.Size { w: ov_w, h: 32.0 }, ov_img)
+                        let ni = v.decl.w.len() - 1u64
+                        v.decl.w[ni] = ui.Sizing.Fill
                     }
                 }
                 v.on_input { move ev =>
@@ -840,6 +842,8 @@ priv fn draw_center_waveform(deck_idx: i32, d: DeckUi, wf_img: ui.ImageId, zoom:
         }
         if !wf_img.is_none() {
             v.image("cwf-img-${tag}", ui.Size { w: wf_w, h: wf_h }, wf_img)
+            let ni = v.decl.w.len() - 1u64
+            v.decl.w[ni] = ui.Sizing.Fill
         }
     }
     v.on_input { move ev =>
@@ -950,7 +954,7 @@ priv fn draw_eq_knob(deck_idx: i32, band: i32, label: str, val: f32, killed: boo
             v.on_drag { ev =>
                 match ev.kind {
                     ui.DragKind.Start => Option.Some(Msg.EqDragStart { deck: deck_idx, band: band })
-                    ui.DragKind.Move => Option.Some(Msg.EqDragMove { deck: deck_idx, band: band, dy: ev.dy, fine: false })
+                    ui.DragKind.Move => Option.Some(Msg.EqDragMove { deck: deck_idx, band: band, dx: ev.dx, dy: ev.dy, fine: false })
                     _ => Option.None
                 }
             }
@@ -1027,7 +1031,7 @@ priv fn draw_filter_knob(deck_idx: i32, flt: f32, compact: bool, mut v: ui.View<
             v.on_drag { ev =>
                 match ev.kind {
                     ui.DragKind.Start => Option.Some(Msg.FilterDragStart { deck: deck_idx })
-                    ui.DragKind.Move => Option.Some(Msg.FilterDragMove { deck: deck_idx, dy: ev.dy })
+                    ui.DragKind.Move => Option.Some(Msg.FilterDragMove { deck: deck_idx, dx: ev.dx, dy: ev.dy })
                     _ => Option.None
                 }
             }
@@ -1258,6 +1262,7 @@ priv fn draw_serato_hot_cues(deck_idx: i32, d: DeckUi, compact: bool, mut v: ui.
                         let bdr_col = if flashing { c_text() } else if is_set { bc } else { c_border() }
                         let pad_st = v.style(ui.Style {}.with_bg(c_well_bg()).with_hover_bg(c_btn()).with_border(if flashing { 1.5 } else { 1.0 }, bdr_col).with_radius(3.0).with_pad_all(1.0))
                         v.col("hcp-${tag}-${slot}", ui.Box { style: pad_st, w: .Fixed { pt: pad_w }, h: .Fixed { pt: 32.5 }, justify: .SpaceBetween, gap: 0.0 }) { mut v =>
+                            v.on_click(Msg.HotCue { deck: deck_idx, slot: slot.to_i32(), clear: false })
                             if is_set {
                                 v.row("hcu-${tag}-${slot}", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
                                     let ts = v.style(ui.Style {}.with_color(c_text()).with_font(ui.Font.sized(if compact { 7.5 } else { 9.0 }, ui.FACE_TABULAR_MONO)))
@@ -1437,8 +1442,8 @@ priv fn draw_deck_mixer_half(deck_idx: i32, d: DeckUi, bj_beats: i32, icons: Ico
     }
 }
 
-priv fn draw_mixer_strip(s: AppState, timeline: bool, mut v: ui.View<Msg>) {
-    let compact = s.win_w < 1390.0
+priv fn draw_mixer_strip(s: AppState, vw: f32, timeline: bool, mut v: ui.View<Msg>) {
+    let compact = vw < 1440.0
     let strip_st = v.style(ui.Style {}.with_bg(c_mixer_bg()).with_border(1.0, c_border_sub()).with_pad_xy(if compact { 6.0 } else { 8.0 }, 6.0))
     let well_st = v.style(ui.Style {}.with_bg(c_well_bg()).with_border(1.0, c_border()).with_radius(4.0).with_pad_xy(if compact { 5.0 } else { 7.0 }, 5.0))
     v.row("mixer-strip", ui.Box { style: strip_st, w: .Fill, h: .Fixed { pt: 108.0 }, align: .Center, justify: .SpaceBetween, gap: if compact { 6.0 } else { 8.0 } }) { mut v =>
@@ -1501,11 +1506,11 @@ priv fn draw_myinstants_3d_button(key: str, base_col: ui.Color, active_voices: i
     }
 }
 
-priv fn draw_quick_soundboard_strip(s: AppState, mut v: ui.View<Msg>) {
-    let narrow = s.win_w < 1340.0
-    let tight = s.win_w < 1280.0
+priv fn draw_quick_soundboard_strip(s: AppState, vw: f32, mut v: ui.View<Msg>) {
+    let narrow = vw < 1340.0
+    let tight = vw < 1280.0
     let bar_st = v.style(ui.Style {}.with_bg(c_deck_hdr()).with_border(1.0, c_border_sub()).with_pad_xy(if tight { 8.0 } else { 10.0 }, 4.0))
-    let max_pad_chars: u64 = if s.win_w >= 1400.0 { 16 } else if s.win_w >= 1240.0 { 11 } else { 9 }
+    let max_pad_chars: u64 = if vw >= 1400.0 { 16 } else if vw >= 1240.0 { 11 } else { 9 }
     let btn_sz: f32 = if tight { 30.0 } else { 34.0 }
     v.row("quick-sb", ui.Box { style: bar_st, w: .Fill, h: .Fixed { pt: 50.0 }, align: .Center, justify: .SpaceBetween, gap: if narrow { 6.0 } else { 8.0 } }) { mut v =>
         v.row("qsb-l", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: if narrow { 4.0 } else { 5.0 } }) { mut v =>
@@ -1538,6 +1543,7 @@ priv fn draw_quick_soundboard_strip(s: AppState, mut v: ui.View<Msg>) {
                 let p = s.pads[i]
                 let cell_st = v.style(ui.Style {}.with_bg(if p.active_voices > 0 { pad_cols[i].with_alpha(0.14) } else { ui.Color.clear() }).with_hover_bg(c_btn()).with_radius(4.0).with_pad_xy(2.5, 2.0))
                 v.row("qpad-${i}", ui.Box { style: cell_st, w: .Fill, h: .Fill, align: .Center, gap: if tight { 3.0 } else { 4.0 } }) { mut v =>
+                    v.on_click(Msg.TriggerPad { pad: p.index })
                     draw_myinstants_3d_button("qmi-${i}", pad_cols[i], p.active_voices, p.press_ticks, btn_sz, mut v)
                     v.col("qpad-txt-${i}", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
                         let lbl = clip_str(p.name, max_pad_chars)
@@ -1591,8 +1597,8 @@ priv fn draw_quick_soundboard_strip(s: AppState, mut v: ui.View<Msg>) {
 // =========================================================================
 // 7. TWO-ZONE SERATO LIBRARY TOOLBAR + SCROLLABLE SIDEBAR + PIXEL-ALIGNED TABLE
 // =========================================================================
-priv fn draw_library_toolbar(s: AppState, sb_w: f32, mut v: ui.View<Msg>) {
-    let narrow = s.win_w < 1320.0
+priv fn draw_library_toolbar(s: AppState, vw: f32, sb_w: f32, mut v: ui.View<Msg>) {
+    let narrow = vw < 1320.0
     let tb_st = v.style(ui.Style {}.with_bg(c_topbar()).with_border(1.0, c_border_sub()))
     let d1_lbl = if s.deck_a.has_track {
         "✦ Match 1 · ${camelot_label(s.deck_a.cam_num, s.deck_a.cam_maj)} ${std.text.fmt_f32_fixed(s.deck_a.bpm * (1.0 + s.deck_a.pitch), 0)}"
@@ -1632,14 +1638,14 @@ priv fn draw_library_toolbar(s: AppState, sb_w: f32, mut v: ui.View<Msg>) {
                 }
             }
 
-            if s.active_tab != BrowseTab.YouTube {
+            if s.active_tab != BrowseTab.YouTube && s.active_tab != BrowseTab.Spotify {
                 let sw_st = v.style(ui.Style {}.with_bg(c_black()).with_border(1.0, ui.Color.srgb(58, 64, 82, 1.0)).with_radius(4.0).with_pad_xy(8.0, 0.0))
                 v.row("ltb-srch-wrap", ui.Box { style: sw_st, w: .Fixed { pt: if narrow { 208.0 } else { 268.0 } }, h: .Fixed { pt: 24.0 }, align: .Center, gap: 6.0 }) { mut v =>
                     icon_img(mut v, "s-ic", s.icons.search, 12.0)
                     let fid = v.scope_id().child("lib-search")
-                    let fpad = ui.Insets { left: 2.0, top: 6.0, right: 2.0, bottom: 2.0, specified: true }
+                    let fpad = ui.Insets { left: 2.0, top: 4.5, right: 2.0, bottom: 4.5, specified: true }
                     let fst = v.style(ui.Style {}.with_bg(ui.Color.clear()).with_color(c_text()).with_font(ui.Font.sized(10.5, ui.FACE_REGULAR)).with_pad(fpad).with_focus_for(fid))
-                    v.text_field("lib-search", if narrow { "Search tracks... (⌘F)" } else { "Search title, artist, genre, key... (⌘F)" }, s.search_field, ui.FieldSpec { style: fst }) { move ch =>
+                    v.text_field("lib-search", if narrow { "Search tracks... (⌘F)" } else { "Search title, artist, genre, key... (⌘F)" }, s.search_field, ui.FieldSpec { h: ui.Sizing.Fixed { pt: 22.0 }, style: fst }) { move ch =>
                         Msg.SearchFieldChange { change: ch }
                     }
                     if !s.search_field.value.is_empty() {
@@ -1774,7 +1780,7 @@ priv fn draw_dj_track_row(row_num: u64, win_w: f32, t: TrackInfo, title_max: u64
         v.on_click(Msg.SelectRow { row_id: t_idx })
         v.on_drag { ev =>
             match ev.kind {
-                ui.DragKind.Start => Option.Some(Msg.TrackDragStart { is_youtube: false, index: t_idx, title: t_title.clone(), x: ev.x, y: ev.y })
+                ui.DragKind.Start => Option.Some(Msg.TrackDragStart { source_kind: 0, index: t_idx, title: t_title.clone(), x: ev.x, y: ev.y })
                 ui.DragKind.Move => Option.Some(Msg.TrackDragMove { x: ev.x, y: ev.y })
                 ui.DragKind.End => Option.Some(Msg.TrackDragEnd { x: ev.x, y: ev.y, force: false })
                 ui.DragKind.Cancel => Option.Some(Msg.TrackDragCancel)
@@ -1820,24 +1826,26 @@ priv fn draw_dj_track_row(row_num: u64, win_w: f32, t: TrackInfo, title_max: u64
             let ba_st = v.style(ui.Style {}.with_bg(if loaded_a { c_red() } else { ui.Color.srgb(30, 33, 42, 1.0) }).with_hover_bg(c_red()).with_border(1.0, if loaded_a { c_red() } else { c_border() }).with_radius(2.5).with_pad_xy(6.0, 1.5))
             let bb_st = v.style(ui.Style {}.with_bg(if loaded_b { c_serato_blue() } else { ui.Color.srgb(30, 33, 42, 1.0) }).with_hover_bg(c_serato_blue()).with_border(1.0, if loaded_b { c_cyan() } else { c_border() }).with_radius(2.5).with_pad_xy(6.0, 1.5))
             v.row("la-${row_num}", ui.Box { style: ba_st, w: .Hug, h: .Hug, align: .Center, justify: .Center }) { mut v =>
+                v.on_click(Msg.LoadLibTrack { deck: 0, lib_idx: t_idx, force: false })
                 v.text("la-t-${row_num}", "1", v.style(ui.Style {}.with_color(if loaded_a { c_text() } else { c_text_dim() }).with_font(ui.Font.sized(9.5, ui.FACE_BOLD))))
             }
             v.on_input { move ev =>
                 match ev.kind {
                     ui.InputKind.Down { button, .. } => {
-                        if button == ui.Button.Left { ui.Reply.Send(Msg.LoadLibTrack { deck: 0, lib_idx: t_idx, force: ev.mods.shift }) }
+                        if button == ui.Button.Left && ev.mods.shift { ui.Reply.Send(Msg.LoadLibTrack { deck: 0, lib_idx: t_idx, force: true }) }
                         else { ui.Reply.Pass }
                     }
                     _ => ui.Reply.Pass
                 }
             }
             v.row("lb-${row_num}", ui.Box { style: bb_st, w: .Hug, h: .Hug, align: .Center, justify: .Center }) { mut v =>
+                v.on_click(Msg.LoadLibTrack { deck: 1, lib_idx: t_idx, force: false })
                 v.text("lb-t-${row_num}", "2", v.style(ui.Style {}.with_color(if loaded_b { c_text() } else { c_text_dim() }).with_font(ui.Font.sized(9.5, ui.FACE_BOLD))))
             }
             v.on_input { move ev =>
                 match ev.kind {
                     ui.InputKind.Down { button, .. } => {
-                        if button == ui.Button.Left { ui.Reply.Send(Msg.LoadLibTrack { deck: 1, lib_idx: t_idx, force: ev.mods.shift }) }
+                        if button == ui.Button.Left && ev.mods.shift { ui.Reply.Send(Msg.LoadLibTrack { deck: 1, lib_idx: t_idx, force: true }) }
                         else { ui.Reply.Pass }
                     }
                     _ => ui.Reply.Pass
@@ -1862,15 +1870,15 @@ priv fn calc_title_max(win_w: f32) -> u64 {
     if raw < 38 { 38 } else if raw > 140 { 140 } else { raw.to_u64() }
 }
 
-priv fn draw_library_pane(s: AppState, filter_source: i32, mut v: ui.View<Msg>) {
+priv fn draw_library_pane(s: AppState, vw: f32, filter_source: i32, mut v: ui.View<Msg>) {
     let ref_d = if s.harmonic_filter_deck == 0 { s.deck_a }
                 else if s.harmonic_filter_deck == 1 { s.deck_b }
                 else if s.suggest_ref_deck == 0 { s.deck_a } else { s.deck_b }
     let ref_eff_bpm = ref_d.bpm * (1.0 + ref_d.pitch)
-    let title_max = calc_title_max(s.win_w)
+    let title_max = calc_title_max(vw)
 
     v.col("lib-pane", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
-        draw_table_header(s.win_w, false, s.sort_col, s.sort_asc, mut v)
+        draw_table_header(vw, false, s.sort_col, s.sort_asc, mut v)
         let q = s.search_field.value.trim()
         v.scroll("lib-scroll", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
             let shown: u64 = 0
@@ -1887,7 +1895,7 @@ priv fn draw_library_pane(s: AppState, filter_source: i32, mut v: ui.View<Msg>) 
                 if s.harmonic_filter_deck >= 0 && !harm { continue }
                 let la = s.deck_a.has_track && (!s.deck_a.path.is_empty() && s.deck_a.path == t.path)
                 let lb = s.deck_b.has_track && (!s.deck_b.path.is_empty() && s.deck_b.path == t.path)
-                draw_dj_track_row(shown, s.win_w, t, title_max, s.selected_row == t.index, la, lb, is_track_played(s, t.path), harm, 0, "", mut v)
+                draw_dj_track_row(shown, vw, t, title_max, s.selected_row == t.index, la, lb, is_track_played(s, t.path), harm, 0, "", mut v)
                 shown += 1
             }
             if shown == 0 {
@@ -1898,29 +1906,39 @@ priv fn draw_library_pane(s: AppState, filter_source: i32, mut v: ui.View<Msg>) 
     }
 }
 
-priv fn draw_youtube_pane(s: AppState, mut v: ui.View<Msg>) {
-    let narrow = s.win_w < 1320.0
+priv fn draw_youtube_pane(s: AppState, vw: f32, mut v: ui.View<Msg>) {
+    let narrow = vw < 1320.0
     let col_a_w: f32 = if narrow { 130.0 } else { 165.0 }
     let col_g_w: f32 = if narrow { 130.0 } else { 170.0 }
-    let title_max = calc_title_max(s.win_w)
+    let title_max = calc_title_max(vw)
     v.col("yt-pane", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
         let bar_st = v.style(ui.Style {}.with_bg(c_deck_hdr()).with_border(1.0, c_border_sub()).with_pad_xy(10.0, 5.0))
         v.row("yt-bar", ui.Box { style: bar_st, w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
             icon_img(mut v, "yt-ic", s.icons.youtube, 15.0)
             let fid = v.scope_id().child("yt-query")
-            let fst = v.style(ui.Style {}.with_bg(c_black()).with_border(1.0, c_border()).with_radius(4.0).with_color(c_text()).with_font(ui.Font.sized(11.5, ui.FACE_REGULAR)).with_pad_xy(9.0, 5.0).with_focus_for(fid))
-            v.text_field("yt-query", "Search YouTube or paste URL and press Enter (spaces & letters work freely)...", s.yt_field, ui.FieldSpec { style: fst }) { move ch =>
+            let fst = v.style(ui.Style {}.with_bg(c_black()).with_border(1.0, c_border()).with_radius(4.0).with_color(c_text()).with_font(ui.Font.sized(11.5, ui.FACE_REGULAR)).with_pad_xy(9.0, 5.5).with_focus_for(fid))
+            v.text_field("yt-query", "Search YouTube or paste URL (updates live as you type)...", s.yt_field, ui.FieldSpec { h: ui.Sizing.Fixed { pt: 26.0 }, style: fst }) { move ch =>
                 Msg.YtFieldChange { change: ch }
             }
             let go_st = v.style(ui.Style {}.with_bg(c_red()).with_hover_bg(ui.Color.srgb(246, 56, 62, 1.0)).with_radius(3.0).with_color(c_text()).with_pad_xy(12.0, 5.5).with_font(ui.Font.sized(10.5, ui.FACE_BOLD)))
             v.button_styled("yt-go", if s.yt_searching { "Searching..." } else { "Search (↵)" }, go_st, Msg.RunYtSearch)
-            let st_s = v.style(ui.Style {}.with_color(c_text_dim()).with_font(ui.Font.sized(10.0, ui.FACE_REGULAR)))
+            let st_col = if s.yt_searching { c_amber() } else { c_text_dim() }
+            let st_s = v.style(ui.Style {}.with_color(st_col).with_font(ui.Font.sized(10.0, ui.FACE_REGULAR)))
             v.text("yt-st", s.yt_status, st_s)
         }
 
-        draw_table_header(s.win_w, false, 0, true, mut v)
+        draw_table_header(vw, false, 0, true, mut v)
 
         v.scroll("yt-scroll", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+            if s.yt_results.len() == 0 {
+                let emp_st = v.style(ui.Style {}.with_color(if s.yt_searching { c_amber() } else { c_muted() }).with_pad_all(18.0).with_font(ui.Font.sized(11.5, ui.FACE_REGULAR)))
+                let msg = if s.yt_searching {
+                    "Searching YouTube live for \"${s.yt_field.value.trim()}\"..."
+                } else {
+                    "Type any song title, artist, remix, or paste a YouTube URL — results appear automatically."
+                }
+                v.text("yt-empty", msg, emp_st)
+            }
             for i in 0..s.yt_results.len() {
                 let y = s.yt_results[i]
                 let row_id = 10000 + y.index
@@ -1936,7 +1954,7 @@ priv fn draw_youtube_pane(s: AppState, mut v: ui.View<Msg>) {
                     v.on_click(Msg.SelectRow { row_id: row_id })
                     v.on_drag { ev =>
                         match ev.kind {
-                            ui.DragKind.Start => Option.Some(Msg.TrackDragStart { is_youtube: true, index: y_idx, title: y_title.clone(), x: ev.x, y: ev.y })
+                            ui.DragKind.Start => Option.Some(Msg.TrackDragStart { source_kind: 1, index: y_idx, title: y_title.clone(), x: ev.x, y: ev.y })
                             ui.DragKind.Move => Option.Some(Msg.TrackDragMove { x: ev.x, y: ev.y })
                             ui.DragKind.End => Option.Some(Msg.TrackDragEnd { x: ev.x, y: ev.y, force: false })
                             ui.DragKind.Cancel => Option.Some(Msg.TrackDragCancel)
@@ -1956,24 +1974,26 @@ priv fn draw_youtube_pane(s: AppState, mut v: ui.View<Msg>) {
                         let ba_st = v.style(ui.Style {}.with_bg(ui.Color.srgb(30, 33, 42, 1.0)).with_hover_bg(c_red()).with_border(1.0, c_border()).with_radius(2.5).with_pad_xy(6.0, 1.5))
                         let bb_st = v.style(ui.Style {}.with_bg(ui.Color.srgb(30, 33, 42, 1.0)).with_hover_bg(c_serato_blue()).with_border(1.0, c_border()).with_radius(2.5).with_pad_xy(6.0, 1.5))
                         v.row("yla-${i}", ui.Box { style: ba_st, w: .Hug, h: .Hug, align: .Center }) { mut v =>
+                            v.on_click(Msg.LoadYtTrack { deck: 0, yt_idx: y_idx, force: false })
                             v.text("yla-t-${i}", "1", v.style(ui.Style {}.with_color(c_text_dim()).with_font(ui.Font.sized(9.5, ui.FACE_BOLD))))
                         }
                         v.on_input { move ev =>
                             match ev.kind {
                                 ui.InputKind.Down { button, .. } => {
-                                    if button == ui.Button.Left { ui.Reply.Send(Msg.LoadYtTrack { deck: 0, yt_idx: y_idx, force: ev.mods.shift }) }
+                                    if button == ui.Button.Left && ev.mods.shift { ui.Reply.Send(Msg.LoadYtTrack { deck: 0, yt_idx: y_idx, force: true }) }
                                     else { ui.Reply.Pass }
                                 }
                                 _ => ui.Reply.Pass
                             }
                         }
                         v.row("ylb-${i}", ui.Box { style: bb_st, w: .Hug, h: .Hug, align: .Center }) { mut v =>
+                            v.on_click(Msg.LoadYtTrack { deck: 1, yt_idx: y_idx, force: false })
                             v.text("ylb-t-${i}", "2", v.style(ui.Style {}.with_color(c_text_dim()).with_font(ui.Font.sized(9.5, ui.FACE_BOLD))))
                         }
                         v.on_input { move ev =>
                             match ev.kind {
                                 ui.InputKind.Down { button, .. } => {
-                                    if button == ui.Button.Left { ui.Reply.Send(Msg.LoadYtTrack { deck: 1, yt_idx: y_idx, force: ev.mods.shift }) }
+                                    if button == ui.Button.Left && ev.mods.shift { ui.Reply.Send(Msg.LoadYtTrack { deck: 1, yt_idx: y_idx, force: true }) }
                                     else { ui.Reply.Pass }
                                 }
                                 _ => ui.Reply.Pass
@@ -1996,7 +2016,111 @@ priv fn draw_youtube_pane(s: AppState, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn draw_suggestions_pane(s: AppState, mut v: ui.View<Msg>) {
+priv fn draw_spotify_pane(s: AppState, vw: f32, mut v: ui.View<Msg>) {
+    let narrow = vw < 1320.0
+    let col_a_w: f32 = if narrow { 130.0 } else { 165.0 }
+    let col_g_w: f32 = if narrow { 130.0 } else { 170.0 }
+    let title_max = calc_title_max(vw)
+    v.col("sp-pane", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+        let bar_st = v.style(ui.Style {}.with_bg(c_deck_hdr()).with_border(1.0, c_border_sub()).with_pad_xy(10.0, 5.0))
+        v.row("sp-bar", ui.Box { style: bar_st, w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+            icon_img(mut v, "sp-ic", s.icons.suggest, 15.0)
+            let fid = v.scope_id().child("sp-query")
+            let fst = v.style(ui.Style {}.with_bg(c_black()).with_border(1.0, c_border()).with_radius(4.0).with_color(c_text()).with_font(ui.Font.sized(11.5, ui.FACE_REGULAR)).with_pad_xy(9.0, 5.5).with_focus_for(fid))
+            v.text_field("sp-query", "Paste Spotify playlist / album / track URL (or leave blank to sync SoFTTSeek)...", s.sp_field, ui.FieldSpec { h: ui.Sizing.Fixed { pt: 26.0 }, style: fst }) { move ch =>
+                Msg.SpFieldChange { change: ch }
+            }
+            let go_st = v.style(ui.Style {}.with_bg(ui.Color.srgb(29, 185, 84, 1.0)).with_hover_bg(c_green()).with_radius(3.0).with_color(c_black()).with_pad_xy(12.0, 5.5).with_font(ui.Font.sized(10.5, ui.FACE_BOLD)))
+            v.button_styled("sp-go", if s.spotify_syncing { "Syncing..." } else { "Sync Spotify (↵)" }, go_st, Msg.RunSpotifySync)
+            let st_s = v.style(ui.Style {}.with_color(if s.spotify_syncing { c_green() } else { c_text_dim() }).with_font(ui.Font.sized(10.0, ui.FACE_REGULAR)))
+            v.text("sp-st", s.spotify_status, st_s)
+        }
+
+        draw_table_header(vw, false, 0, true, mut v)
+
+        v.scroll("sp-scroll", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+            if s.spotify_tracks.len() == 0 {
+                let emp_st = v.style(ui.Style {}.with_color(c_muted()).with_pad_all(18.0).with_font(ui.Font.sized(11.5, ui.FACE_REGULAR)))
+                v.text("sp-empty", "Paste any Spotify playlist/album/track link above and press Enter, or sync Spotify inside SoFTTSeek.", emp_st)
+            }
+            for i in 0..s.spotify_tracks.len() {
+                let sp = s.spotify_tracks[i]
+                let row_id = 20000 + sp.index
+                let selected = s.selected_row == row_id
+                let zebra = if (i % 2) == 0 { c_row_a() } else { c_row_b() }
+                let bg = if selected { c_sel_blue() } else { zebra }
+                let fg = c_text()
+                let fg_dim = if selected { ui.Color.srgb(232, 240, 252, 1.0) } else { c_text_dim() }
+                let r_st = v.style(ui.Style {}.with_bg(bg).with_hover_bg(if selected { c_sel_blue() } else { c_row_hover() }).with_pad_xy(10.0, 2.0))
+                let sp_idx = sp.index
+                let sp_title = sp.title.clone()
+                v.row("spr-${i}", ui.Box { style: r_st, w: .Fill, h: .Fixed { pt: 24.0 }, align: .Center, gap: 6.0 }) { mut v =>
+                    v.on_click(Msg.SelectRow { row_id: row_id })
+                    v.on_drag { ev =>
+                        match ev.kind {
+                            ui.DragKind.Start => Option.Some(Msg.TrackDragStart { source_kind: 2, index: sp_idx, title: sp_title.clone(), x: ev.x, y: ev.y })
+                            ui.DragKind.Move => Option.Some(Msg.TrackDragMove { x: ev.x, y: ev.y })
+                            ui.DragKind.End => Option.Some(Msg.TrackDragEnd { x: ev.x, y: ev.y, force: false })
+                            ui.DragKind.Cancel => Option.Some(Msg.TrackDragCancel)
+                        }
+                    }
+                    let st_n = v.style(ui.Style {}.with_color(fg_dim).with_font(ui.Font.aligned(10.5, ui.FACE_TABULAR_MONO, ui.TextAlign.Right)))
+                    let st_t = v.style(ui.Style {}.with_color(fg).with_font(ui.Font.sized(11.5, ui.FACE_REGULAR)))
+                    let st_a = v.style(ui.Style {}.with_color(fg_dim).with_font(ui.Font.sized(11.0, ui.FACE_REGULAR)))
+                    v.text_box("spn-${i}", "${i + 1}", .Fixed { pt: 26.0 }, .Hug, st_n)
+                    v.text_box("spt-${i}", clip_str(sp.title, title_max), .Fill, .Hug, st_t)
+                    v.text_box("spc-${i}", clip_str(sp.artist, if narrow { 18 } else { 24 }), .Fixed { pt: col_a_w }, .Hug, st_a)
+                    v.text_box("sptm-${i}", fmt_mmss(sp.dur_sec), .Fixed { pt: 50.0 }, .Hug, st_n)
+                    v.text_box("spb-${i}", "AUTO", .Fixed { pt: 48.0 }, .Hug, st_n)
+                    v.text_box("spk-${i}", if sp.local_path.is_empty() { "SP" } else { "LOC" }, .Fixed { pt: 50.0 }, .Hug, v.style(ui.Style {}.with_color(ui.Color.srgb(29, 185, 84, 1.0)).with_font(ui.Font.aligned(10.0, ui.FACE_BOLD, ui.TextAlign.Center))))
+                    v.text_box("spg-${i}", clip_str(if sp.album.is_empty() { s.spotify_playlist.clone() } else { sp.album }, if narrow { 18 } else { 24 }), .Fixed { pt: col_g_w }, .Hug, st_a)
+                    v.row("spl-${i}", ui.Box { w: .Fixed { pt: 58.0 }, h: .Hug, align: .Center, justify: .Center, gap: 4.0 }) { mut v =>
+                        let ba_st = v.style(ui.Style {}.with_bg(ui.Color.srgb(30, 33, 42, 1.0)).with_hover_bg(c_red()).with_border(1.0, c_border()).with_radius(2.5).with_pad_xy(6.0, 1.5))
+                        let bb_st = v.style(ui.Style {}.with_bg(ui.Color.srgb(30, 33, 42, 1.0)).with_hover_bg(c_serato_blue()).with_border(1.0, c_border()).with_radius(2.5).with_pad_xy(6.0, 1.5))
+                        v.row("spa-${i}", ui.Box { style: ba_st, w: .Hug, h: .Hug, align: .Center }) { mut v =>
+                            v.on_click(Msg.LoadSpotifyTrack { deck: 0, sp_idx: sp_idx, force: false })
+                            v.text("spa-t-${i}", "1", v.style(ui.Style {}.with_color(c_text_dim()).with_font(ui.Font.sized(9.5, ui.FACE_BOLD))))
+                        }
+                        v.on_input { move ev =>
+                            match ev.kind {
+                                ui.InputKind.Down { button, .. } => {
+                                    if button == ui.Button.Left && ev.mods.shift { ui.Reply.Send(Msg.LoadSpotifyTrack { deck: 0, sp_idx: sp_idx, force: true }) }
+                                    else { ui.Reply.Pass }
+                                }
+                                _ => ui.Reply.Pass
+                            }
+                        }
+                        v.row("spb-${i}", ui.Box { style: bb_st, w: .Hug, h: .Hug, align: .Center }) { mut v =>
+                            v.on_click(Msg.LoadSpotifyTrack { deck: 1, sp_idx: sp_idx, force: false })
+                            v.text("spb-t-${i}", "2", v.style(ui.Style {}.with_color(c_text_dim()).with_font(ui.Font.sized(9.5, ui.FACE_BOLD))))
+                        }
+                        v.on_input { move ev =>
+                            match ev.kind {
+                                ui.InputKind.Down { button, .. } => {
+                                    if button == ui.Button.Left && ev.mods.shift { ui.Reply.Send(Msg.LoadSpotifyTrack { deck: 1, sp_idx: sp_idx, force: true }) }
+                                    else { ui.Reply.Pass }
+                                }
+                                _ => ui.Reply.Pass
+                            }
+                        }
+                    }
+                }
+                v.on_input { move ev =>
+                    match ev.kind {
+                        ui.InputKind.Down { button, clicks } => {
+                            if button == ui.Button.Left && clicks >= 2 {
+                                ui.Reply.Send(Msg.DoubleClickSpotifyTrack { sp_idx: sp_idx, force: ev.mods.shift })
+                            } else { ui.Reply.Pass }
+                        }
+                        _ => ui.Reply.Pass
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_suggestions_pane(s: AppState, vw: f32, mut v: ui.View<Msg>) {
     let ref_d = if s.suggest_ref_deck == 0 { s.deck_a } else { s.deck_b }
     let ref_name = if s.suggest_ref_deck == 0 { "Deck 1" } else { "Deck 2" }
     let eff_bpm = ref_d.bpm * (1.0 + ref_d.pitch)
@@ -2004,7 +2128,7 @@ priv fn draw_suggestions_pane(s: AppState, mut v: ui.View<Msg>) {
     let ref_key = if ref_d.has_track { camelot_label(ref_d.cam_num, ref_d.cam_maj) } else { "10A" }
     let ref_genre = if ref_d.has_track && !ref_d.genre.is_empty() { ref_d.genre } else { "Afrobeats" }
     let q = s.search_field.value.trim()
-    let title_max = calc_title_max(s.win_w)
+    let title_max = calc_title_max(vw)
 
     v.col("sugg-pane", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
         let hdr_st = v.style(ui.Style {}.with_bg(ui.Color.srgb(18, 28, 24, 1.0)).with_border(1.0, c_green().with_alpha(0.6)).with_pad_xy(10.0, 5.0))
@@ -2021,7 +2145,7 @@ priv fn draw_suggestions_pane(s: AppState, mut v: ui.View<Msg>) {
                 v.button_styled("sg-b", "Match Deck 2", sb, Msg.SetSuggestDeck { deck: 1 })
             }
         }
-        draw_table_header(s.win_w, true, s.sort_col, s.sort_asc, mut v)
+        draw_table_header(vw, true, s.sort_col, s.sort_asc, mut v)
         v.scroll("sugg-scroll", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
             let shown: u64 = 0
             for i in 0..s.suggestions.len() {
@@ -2035,7 +2159,7 @@ priv fn draw_suggestions_pane(s: AppState, mut v: ui.View<Msg>) {
                         }
                         let la = s.deck_a.has_track && (!s.deck_a.path.is_empty() && s.deck_a.path == t.path)
                         let lb = s.deck_b.has_track && (!s.deck_b.path.is_empty() && s.deck_b.path == t.path)
-                        draw_dj_track_row(shown, s.win_w, t, title_max, s.selected_row == t.index, la, lb, is_track_played(s, t.path), sg.score >= SUGGEST_STRONG_THRESHOLD, sg.score, "${sg.score}% · ${sg.reason}", mut v)
+                        draw_dj_track_row(shown, vw, t, title_max, s.selected_row == t.index, la, lb, is_track_played(s, t.path), sg.score >= SUGGEST_STRONG_THRESHOLD, sg.score, "${sg.score}% · ${sg.reason}", mut v)
                         shown += 1
                     }
                 }
@@ -2049,7 +2173,7 @@ priv fn draw_suggestions_pane(s: AppState, mut v: ui.View<Msg>) {
 }
 
 // FULL MYINSTANTS 3D GLOSSY ARCADE SOUNDBOARD (Custom Hardware Sliders + Per-Pad Mute + Right-Click Stop!)
-priv fn draw_soundboard_pane(s: AppState, mut v: ui.View<Msg>) {
+priv fn draw_soundboard_pane(s: AppState, vw: f32, mut v: ui.View<Msg>) {
     let pad_colors = [
         ui.Color.srgb(235, 36, 36, 1.0),
         ui.Color.srgb(255, 146, 0, 1.0),
@@ -2101,7 +2225,7 @@ priv fn draw_soundboard_pane(s: AppState, mut v: ui.View<Msg>) {
                 }
             }
 
-            let compact_sb = s.win_w < 1320.0
+            let compact_sb = vw < 1320.0
             v.scroll("sb-grid-scroll", ui.Box { w: .Fill, h: .Fill, gap: 6.0 }) { mut v =>
                 for row_i in 0..2 {
                     v.row("sb-row-${row_i}", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
@@ -2129,6 +2253,7 @@ priv fn draw_soundboard_pane(s: AppState, mut v: ui.View<Msg>) {
 
                                 let hit_st = v.style(ui.Style {}.with_bg(ui.Color.clear()).with_hover_bg(c_btn().with_alpha(0.55)).with_radius(6.0).with_pad_xy(6.0, 2.0))
                                 v.col("mi3d-hit-${pi}", ui.Box { style: hit_st, w: .Fill, h: .Hug, align: .Center, justify: .Center, gap: 3.0 }) { mut v =>
+                                    v.on_click(Msg.TriggerPad { pad: p.index })
                                     draw_myinstants_3d_button("mi3d-${pi}", ac, p.active_voices, p.press_ticks, btn_sz, mut v)
                                     let nms = v.style(ui.Style {}.with_color(c_text()).with_font(ui.Font.sized(10.5, ui.FACE_SEMIBOLD)))
                                     v.text("pad-nm-${pi}", clip_str(p.name, if compact_sb { 15 } else { 22 }), nms)
@@ -2177,7 +2302,7 @@ priv fn draw_soundboard_pane(s: AppState, mut v: ui.View<Msg>) {
 
         // Right: MyInstants Live Search Browser (Enter submits + ▶ Audition highlight + LOAD!)
         let mi_st = v.style(ui.Style {}.with_bg(c_deck_hdr()).with_border(1.0, c_border()).with_radius(6.0).with_pad_all(8.0))
-        v.col("mi-browser", ui.Box { style: mi_st, w: .Fixed { pt: if s.win_w < 1300.0 { 256.0 } else { 300.0 } }, h: .Fill, gap: 5.0 }) { mut v =>
+        v.col("mi-browser", ui.Box { style: mi_st, w: .Fixed { pt: if vw < 1300.0 { 256.0 } else { 300.0 } }, h: .Fill, gap: 5.0 }) { mut v =>
             v.row("mi-hdr", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
                 icon_img(mut v, "mi-ic", s.icons.globe, 14.0)
                 let h_st = v.style(ui.Style {}.with_color(c_cyan()).with_font(ui.Font.sized(11.0, ui.FACE_BOLD)))
@@ -2185,8 +2310,8 @@ priv fn draw_soundboard_pane(s: AppState, mut v: ui.View<Msg>) {
             }
             v.row("mi-srow", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 5.0 }) { mut v =>
                 let fid = v.scope_id().child("mi-query")
-                let fst = v.style(ui.Style {}.with_bg(c_black()).with_border(1.0, c_border()).with_radius(4.0).with_color(c_text()).with_font(ui.Font.sized(11.0, ui.FACE_REGULAR)).with_pad_xy(8.0, 5.0).with_focus_for(fid))
-                v.text_field("mi-query", "funk flex bomb, airhorn, rewind...", s.mi_field, ui.FieldSpec { style: fst }) { move ch =>
+                let fst = v.style(ui.Style {}.with_bg(c_black()).with_border(1.0, c_border()).with_radius(4.0).with_color(c_text()).with_font(ui.Font.sized(11.0, ui.FACE_REGULAR)).with_pad_xy(8.0, 5.5).with_focus_for(fid))
+                v.text_field("mi-query", "funk flex bomb, airhorn, rewind...", s.mi_field, ui.FieldSpec { h: ui.Sizing.Fixed { pt: 26.0 }, style: fst }) { move ch =>
                     Msg.MiFieldChange { change: ch }
                 }
                 let g_st = v.style(ui.Style {}.with_bg(c_serato_blue()).with_hover_bg(c_cyan()).with_radius(3.0).with_color(c_text()).with_pad_xy(10.0, 5.5).with_font(ui.Font.sized(10.0, ui.FACE_BOLD)))
@@ -2230,11 +2355,11 @@ priv fn draw_shortcuts_bar(win_w: f32, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn draw_footer_bar(s: AppState, mut v: ui.View<Msg>) {
+priv fn draw_footer_bar(s: AppState, vw: f32, mut v: ui.View<Msg>) {
     let f_st = v.style(ui.Style {}.with_bg(c_topbar()).with_border(1.0, c_border_sub()).with_pad_xy(12.0, 2.0))
     v.row("footer", ui.Box { style: f_st, w: .Fill, h: .Fixed { pt: 24.0 }, align: .Center, justify: .SpaceBetween, gap: 10.0 }) { mut v =>
         v.row("ft-l", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
-            let msg_cap: u64 = if s.win_w < 1280.0 { 54 } else { 84 }
+            let msg_cap: u64 = if vw < 1280.0 { 54 } else { 84 }
             let msg_st = v.style(ui.Style {}.with_color(c_text_dim()).with_font(ui.Font.sized(9.5, ui.FACE_REGULAR)))
             v.text("ft-msg", clip_str(s.status_banner, msg_cap), msg_st)
             if s.last_rec_saved {
@@ -2271,20 +2396,24 @@ priv fn draw_footer_bar(s: AppState, mut v: ui.View<Msg>) {
 // ROOT DRAW
 // =========================================================================
 pub fn draw_app(s: AppState, mut v: ui.View<Msg>) {
+    let vw_raw = v.width()
+    let vh_raw = v.height()
+    let vw = if vw_raw > 100.0 { vw_raw } else { s.win_w }
+    let vh = if vh_raw > 100.0 { vh_raw } else { s.win_h }
     let drop_a = if s.dragging is .Some(d) { d.target_deck == 0 } else { false }
     let drop_b = if s.dragging is .Some(d) { d.target_deck == 1 } else { false }
     let timeline = s.view_mode == ViewMode.Timeline
-    let sb_w: f32 = if s.win_w < 1280.0 { 184.0 } else { 204.0 }
+    let sb_w: f32 = if vw < 1280.0 { 184.0 } else { 204.0 }
 
-    // Exact 1:1 Responsive Overview & Center Waveform Geometry (ZERO side black gutters or resize overflow!)
-    let ov_w = (s.win_w - 224.0) * 0.5
+    // Responsive Overview & Center Waveform Geometry (viewport-bound rebuild + .Fill images = zero resize glitch!)
+    let ov_w = (vw - 224.0) * 0.5
     let safe_ov_w = if ov_w < 200.0 { 200.0 } else { ov_w }
-    let center_wf_w = if timeline { s.win_w - 16.0 } else { s.win_w - 612.0 }
+    let center_wf_w = if timeline { vw - 16.0 } else { vw - 612.0 }
     let safe_wf_w = if center_wf_w < 280.0 { 280.0 } else { center_wf_w }
     let bay_h: f32 = if timeline {
-        if s.win_h < 840.0 { 242.0 } else { 274.0 }
+        if vh < 840.0 { 242.0 } else { 274.0 }
     } else {
-        if s.win_h < 840.0 { 202.0 } else { 224.0 }
+        if vh < 840.0 { 196.0 } else { 222.0 }
     }
     let lane_h: f32 = (bay_h - 32.0) * 0.5
 
@@ -2354,9 +2483,9 @@ pub fn draw_app(s: AppState, mut v: ui.View<Msg>) {
             v.key(ui.KeyIn.Right, ui.Mods { cmd: true, shift: true }, Msg.LoadSelectedToDeck { deck: 1, force: true })
         }
 
-        // 1. Unified 38pt Serato Anodized Topbar
-        draw_unified_topbar(s, mut v)
-        if s.show_shortcuts { draw_shortcuts_bar(s.win_w, mut v) }
+        // 1. Unified 55pt Serato Anodized Topbar (aligned with macOS traffic lights!)
+        draw_unified_topbar(s, vw, mut v)
+        if s.show_shortcuts { draw_shortcuts_bar(vw, mut v) }
 
         // 2. Serato Deck Headers + Honest Center Phase Meter
         let ov_row_st = v.style(ui.Style {}.with_bg(c_bg_app()).with_pad_xy(6.0, 4.0))
@@ -2399,16 +2528,16 @@ pub fn draw_app(s: AppState, mut v: ui.View<Msg>) {
         }
 
         // 4. Zero-Overflow Responsive Serato Mixer & 8-Pad Performance Strip
-        draw_mixer_strip(s, timeline, mut v)
+        draw_mixer_strip(s, vw, timeline, mut v)
 
         // 5. Authentic MyInstants 3D Glossy Quick Soundboard Strip
         if s.show_quick_sb && s.view_mode != ViewMode.Soundboard {
-            draw_quick_soundboard_strip(s, mut v)
+            draw_quick_soundboard_strip(s, vw, mut v)
         }
 
         // 6. Two-Zone Serato Library Toolbar
         if s.view_mode != ViewMode.Soundboard {
-            draw_library_toolbar(s, sb_w, mut v)
+            draw_library_toolbar(s, vw, sb_w, mut v)
         }
 
         // 7. Scrollable Dark Obsidian Sidebar + Pixel-Aligned Browser / Soundboard
@@ -2425,6 +2554,7 @@ pub fn draw_app(s: AppState, mut v: ui.View<Msg>) {
                 let all_act = s.active_tab == BrowseTab.All && s.genre_filter.is_empty()
                 let ss_act = s.active_tab == BrowseTab.Softtseek && s.genre_filter.is_empty()
                 let yt_act = s.active_tab == BrowseTab.YouTube
+                let sp_act = s.active_tab == BrowseTab.Spotify
                 let loc_act = s.active_tab == BrowseTab.Local && s.genre_filter.is_empty()
                 draw_sidebar_row("nav-all", "All Audio", "${s.tracks.len()}", if all_act { c_cyan() } else { c_muted() }, s.icons.library, all_act, BrowseTab.All, mut v)
                 let ss_cnt_col = if s.softtseek_status == 2 { c_green() } else if ss_act { c_cyan() } else { c_muted() }
@@ -2432,6 +2562,8 @@ pub fn draw_app(s: AppState, mut v: ui.View<Msg>) {
                 draw_sidebar_row("nav-ss", "SoFTTSeek", ss_badge, ss_cnt_col, s.icons.softtseek, ss_act, BrowseTab.Softtseek, mut v)
                 let yt_cnt_col = if yt_act { c_cyan() } else if s.yt_ready == 1 && s.yt_results.len() > 0 { c_green() } else { c_muted() }
                 draw_sidebar_row("nav-yt", "YouTube", "${s.yt_results.len()}", yt_cnt_col, s.icons.youtube, yt_act, BrowseTab.YouTube, mut v)
+                let sp_col = if sp_act { ui.Color.srgb(29, 185, 84, 1.0) } else if s.spotify_tracks.len() > 0 { c_green() } else { c_muted() }
+                draw_sidebar_row("nav-sp", "Spotify Sync", "${s.spotify_tracks.len()}", sp_col, s.icons.suggest, sp_act, BrowseTab.Spotify, mut v)
                 draw_sidebar_row("nav-loc", "Local Device", "${loc_cnt}", if loc_act { c_cyan() } else { c_muted() }, s.icons.folder, loc_act, BrowseTab.Local, mut v)
 
                 v.spacer("sb-sp1", .Fixed { pt: 1.0 }, .Fixed { pt: 2.0 })
@@ -2459,22 +2591,121 @@ pub fn draw_app(s: AppState, mut v: ui.View<Msg>) {
             let pane_st = v.style(ui.Style {}.with_bg(c_row_a()))
             v.col("main-pane", ui.Box { style: pane_st, w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
                 if s.view_mode == ViewMode.Soundboard || s.active_tab == BrowseTab.Soundboard {
-                    draw_soundboard_pane(s, mut v)
+                    draw_soundboard_pane(s, vw, mut v)
                 } else if s.active_tab == BrowseTab.YouTube {
-                    draw_youtube_pane(s, mut v)
+                    draw_youtube_pane(s, vw, mut v)
+                } else if s.active_tab == BrowseTab.Spotify {
+                    draw_spotify_pane(s, vw, mut v)
                 } else if s.active_tab == BrowseTab.Suggestions {
-                    draw_suggestions_pane(s, mut v)
+                    draw_suggestions_pane(s, vw, mut v)
                 } else if s.active_tab == BrowseTab.Local {
-                    draw_library_pane(s, 1, mut v)
+                    draw_library_pane(s, vw, 1, mut v)
                 } else if s.active_tab == BrowseTab.Softtseek {
-                    draw_library_pane(s, 0, mut v)
+                    draw_library_pane(s, vw, 0, mut v)
                 } else {
-                    draw_library_pane(s, -1, mut v)
+                    draw_library_pane(s, vw, -1, mut v)
                 }
             }
         }
 
         // 8. Bottom Status & Deck-Lock Footer Bar
-        draw_footer_bar(s, mut v)
+        draw_footer_bar(s, vw, mut v)
+    }
+}
+
+priv fn test_on_msg(mut st: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        Msg.LoadLibTrack { deck, .. } => { st.tick_count = st.tick_count * 10u64 + (1u64 + deck.to_u64()) }
+        Msg.HotCue { deck, slot, .. } => { st.tick_count = st.tick_count * 10u64 + (3u64 + (deck * 10 + slot).to_u64()) }
+        Msg.TriggerPad { pad } => { st.tick_count = st.tick_count * 100u64 + (70u64 + pad.to_u64()) }
+        Msg.SelectRow { .. } => { st.tick_count = st.tick_count * 10u64 + 9u64 }
+        _ => ()
+    }
+    cmds
+}
+
+priv fn make_test_state() -> AppState {
+    let s = init_state()
+    s.tracks.push(TrackInfo {
+        index: 0, title: "SLICK", artist: "Victony", genre: "Afrobeats",
+        path: "/tmp/slick.wav", source: 0, duration_sec: 120.0, bpm: 110.0, cam_num: 10, cam_maj: 0,
+    })
+    s.tracks.push(TrackInfo {
+        index: 1, title: "All I Need", artist: "JAY-Z", genre: "Hip-Hop",
+        path: "/tmp/all_i_need.wav", source: 0, duration_sec: 180.0, bpm: 128.0, cam_num: 7, cam_maj: 0,
+    })
+    s
+}
+
+test "youtube search starts empty with zero prefilled text" {
+    let s = init_state()
+    assert s.yt_field.value == ""
+    assert s.yt_results.len() == 0
+}
+
+test "clicking deck [1]/[2] buttons, hot cues, and soundboard pads dispatches exact controls" {
+    let s = make_test_state()
+    let w = ui.Scene.open<Msg>(12288, 1440.0, 900.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw_app)
+
+    let root = ui.Id.root().child("root")
+    let la_id = root.child("browser-split").child("main-pane").child("lib-pane").child("lib-scroll").child("row-0-0").child("rl-0").child("la-0")
+    let lb_id = root.child("browser-split").child("main-pane").child("lib-pane").child("lib-scroll").child("row-0-0").child("rl-0").child("lb-0")
+    let hc_id = root.child("mixer-strip").child("mx-half-A").child("hc-A").child("hcg-A").child("hcr-A-0").child("hcp-A-2")
+    let pad_id = root.child("quick-sb").child("qsb-pads").child("qpad-0")
+
+    let la_ix = w.slab.shown.find(la_id) ?? 999999u64
+    let lb_ix = w.slab.shown.find(lb_id) ?? 999999u64
+    let hc_ix = w.slab.shown.find(hc_id) ?? 999999u64
+    let pad_ix = w.slab.shown.find(pad_id) ?? 999999u64
+    assert la_ix < 999999u64 && lb_ix < 999999u64 && hc_ix < 999999u64 && pad_ix < 999999u64
+
+    let la_r = w.slab.shown.presented[la_ix]
+    let lb_r = w.slab.shown.presented[lb_ix]
+    let hc_r = w.slab.shown.presented[hc_ix]
+    let pad_r = w.slab.shown.presented[pad_ix]
+    assert la_r.w > 8.0 && lb_r.w > 8.0 && hc_r.w > 10.0 && pad_r.w > 20.0
+
+    w.input_with(mut s, ui.Input.Down { x: la_r.x + la_r.w * 0.5, y: la_r.y + la_r.h * 0.5 }, draw_app, test_on_msg)
+    w.input_with(mut s, ui.Input.Up { x: la_r.x + la_r.w * 0.5, y: la_r.y + la_r.h * 0.5 }, draw_app, test_on_msg)
+    assert s.tick_count == 1u64
+
+    w.input_with(mut s, ui.Input.Down { x: lb_r.x + lb_r.w * 0.5, y: lb_r.y + lb_r.h * 0.5 }, draw_app, test_on_msg)
+    w.input_with(mut s, ui.Input.Up { x: lb_r.x + lb_r.w * 0.5, y: lb_r.y + lb_r.h * 0.5 }, draw_app, test_on_msg)
+    assert s.tick_count == 12u64
+
+    w.input_with(mut s, ui.Input.Down { x: hc_r.x + hc_r.w * 0.5, y: hc_r.y + hc_r.h * 0.5 }, draw_app, test_on_msg)
+    w.input_with(mut s, ui.Input.Up { x: hc_r.x + hc_r.w * 0.5, y: hc_r.y + hc_r.h * 0.5 }, draw_app, test_on_msg)
+    assert s.tick_count == 125u64
+
+    w.input_with(mut s, ui.Input.Down { x: pad_r.x + pad_r.w * 0.5, y: pad_r.y + pad_r.h * 0.5 }, draw_app, test_on_msg)
+    w.input_with(mut s, ui.Input.Up { x: pad_r.x + pad_r.w * 0.5, y: pad_r.y + pad_r.h * 0.5 }, draw_app, test_on_msg)
+    assert s.tick_count == 12570u64
+}
+
+test "window resize across 1440 -> 1200 -> 1680 -> 1200 stays overflow-free with aligned search" {
+    let s = make_test_state()
+    let w = ui.Scene.open<Msg>(12288, 1440.0, 900.0)
+    let shell = ui.FakeShell {}
+    let root = ui.Id.root().child("root")
+    let widths = [1440.0f32, 1200.0, 1680.0, 1200.0]
+    let heights = [900.0f32, 760.0, 1050.0, 760.0]
+    for si in 0..4 {
+        let w = ui.Scene.open<Msg>(12288, widths[si], heights[si])
+        let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw_app)
+        let vw = widths[si]
+        let mx_ix = w.slab.shown.find(root.child("mixer-strip")) ?? 999999u64
+        let eq_r_ix = w.slab.shown.find(root.child("mixer-strip").child("mx-half-B").child("lp-B")) ?? 999999u64
+        let sw_ix = w.slab.shown.find(root.child("lib-toolbar").child("ltb-r").child("ltb-srch-wrap")) ?? 999999u64
+        let sf_ix = w.slab.shown.find(root.child("lib-toolbar").child("ltb-r").child("ltb-srch-wrap").child("lib-search")) ?? 999999u64
+        assert mx_ix < 999999u64 && eq_r_ix < 999999u64 && sw_ix < 999999u64 && sf_ix < 999999u64
+        let mx_r = w.slab.shown.presented[mx_ix]
+        assert mx_r.x + mx_r.w <= vw + 1.0
+        let sw_r = w.slab.shown.presented[sw_ix]
+        let sf_r = w.slab.shown.presented[sf_ix]
+        let sw_cy = sw_r.y + sw_r.h * 0.5
+        let sf_cy = sf_r.y + sf_r.h * 0.5
+        assert (sw_cy - sf_cy).abs() <= 1.5
     }
 }

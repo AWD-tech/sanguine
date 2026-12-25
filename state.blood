@@ -8,6 +8,7 @@ pub enum BrowseTab {
     Softtseek
     Local
     YouTube
+    Spotify
     Suggestions
     Soundboard
 }
@@ -20,7 +21,7 @@ pub enum ViewMode {
 }
 
 pub struct DragTrack {
-    pub is_youtube: bool
+    pub source_kind: i32 // 0=Lib, 1=YouTube, 2=Spotify
     pub index: i32
     pub title: str
     pub x: f32
@@ -94,6 +95,16 @@ pub struct MiSound {
     pub name: str
 }
 
+pub struct SpotifyTrack {
+    pub index: i32
+    pub title: str
+    pub artist: str
+    pub album: str
+    pub local_path: str
+    pub uri: str
+    pub dur_sec: f32
+}
+
 pub enum Msg {
     Tick
     WindowResized { w: f32, h: f32 }
@@ -153,13 +164,13 @@ pub enum Msg {
 
     // 1:1 Cumulative Drag EQ & Bipolar Filter Knobs
     EqDragStart { deck: i32, band: i32 }
-    EqDragMove { deck: i32, band: i32, dy: f32, fine: bool }
+    EqDragMove { deck: i32, band: i32, dx: f32, dy: f32, fine: bool }
     StepEq { deck: i32, band: i32, delta: f32 }
     ResetEq { deck: i32, band: i32 }
     ToggleKill { deck: i32, band: i32 }
 
     FilterDragStart { deck: i32 }
-    FilterDragMove { deck: i32, dy: f32 }
+    FilterDragMove { deck: i32, dx: f32, dy: f32 }
     StepFilter { deck: i32, delta: f32 }
     ResetFilter { deck: i32 }
 
@@ -180,7 +191,8 @@ pub enum Msg {
     LoadSelectedToDeck { deck: i32, force: bool }
     DoubleClickLibTrack { lib_idx: i32, force: bool }
     DoubleClickYtTrack { yt_idx: i32, force: bool }
-    TrackDragStart { is_youtube: bool, index: i32, title: str, x: f32, y: f32 }
+    DoubleClickSpotifyTrack { sp_idx: i32, force: bool }
+    TrackDragStart { source_kind: i32, index: i32, title: str, x: f32, y: f32 }
     TrackDragMove { x: f32, y: f32 }
     TrackDragEnd { x: f32, y: f32, force: bool }
     TrackDragCancel
@@ -188,9 +200,12 @@ pub enum Msg {
     // Library & Sources
     LoadLibTrack { deck: i32, lib_idx: i32, force: bool }
     LoadYtTrack { deck: i32, yt_idx: i32, force: bool }
+    LoadSpotifyTrack { deck: i32, sp_idx: i32, force: bool }
     SearchFieldChange { change: ui.FieldChange }
     YtFieldChange { change: ui.FieldChange }
     RunYtSearch
+    SpFieldChange { change: ui.FieldChange }
+    RunSpotifySync
     MiFieldChange { change: ui.FieldChange }
     RunMiSearch
     RescanLibrary
@@ -289,6 +304,7 @@ pub struct AppState {
     pub suggest_manual_ref: bool = false
     pub search_field: ui.TextField = ui.TextField {}
     pub yt_field: ui.TextField = ui.TextField {}
+    pub sp_field: ui.TextField = ui.TextField {}
     pub mi_field: ui.TextField = ui.TextField {}
 
     pub tracks: Vec<TrackInfo> = []
@@ -300,8 +316,16 @@ pub struct AppState {
 
     pub yt_results: Vec<YtTrack> = []
     pub yt_searching: bool = false
-    pub yt_status: str = "Search YouTube or paste a YouTube URL (Enter to search)"
+    pub yt_status: str = "Type to search YouTube or paste URL"
     pub last_yt_count: i32 = -1
+    pub last_yt_gen: u64 = 0
+    pub yt_debounce_ticks: u8 = 0u8
+
+    pub spotify_tracks: Vec<SpotifyTrack> = []
+    pub spotify_syncing: bool = false
+    pub spotify_status: str = "Checking Spotify / SoFTTSeek sync..."
+    pub spotify_playlist: str = "Spotify Sync"
+    pub last_spotify_gen: u64 = 0
 
     pub mi_results: Vec<MiSound> = []
     pub mi_searching: bool = false
@@ -317,7 +341,7 @@ pub struct AppState {
     pub sb_master_vol: f32 = 0.90
     pub sb_total_voices: i32 = 0
     pub selected_assign_pad: i32 = 0
-    pub status_banner: str = "Sanguine ready · SoFTTSeek auto-sync active · Drag tracks to Deck 1 / Deck 2"
+    pub status_banner: str = "Sanguine ready · SoFTTSeek auto-sync active · Drag or click [1]/[2] to load"
     pub softtseek_status: i32 = 1 // 0=not found, 1=synced, 2=LIVE running
     pub yt_ready: i32 = 1         // 0=offline/missing yt-dlp, 1=ready
     pub tick_count: u64 = 0
@@ -325,7 +349,7 @@ pub struct AppState {
     pub shot_taken: bool = false
 
     // OTA Beta Auto-Updater State
-    pub app_version: str = "0.2.1"
+    pub app_version: str = "0.2.2"
     pub ota_state: i32 = 0
     pub ota_latest_ver: str = ""
     pub ota_status: str = ""
@@ -334,7 +358,6 @@ pub struct AppState {
 
 pub fn init_state() -> AppState {
     let s = AppState {}
-    s.yt_field.set("afrobeats mix instrumental")
     s.mi_field.set("funk flex bomb")
     let pads: Vec<PadUi> = []
     for i in 0..8 {
@@ -663,7 +686,62 @@ priv fn apply_suggestions_sort(mut s: AppState) {
 
 pub fn poll_engine(mut s: AppState) needs { DjNative } {
     s.tick_count += 1
-    let slow_poll = (s.tick_count % 20) == 1
+    let slow_poll = (s.tick_count % 40) == 1
+
+    if s.yt_debounce_ticks > 0u8 {
+        s.yt_debounce_ticks = s.yt_debounce_ticks - 1u8
+        if s.yt_debounce_ticks == 0u8 {
+            run_yt_search(mut s)
+        }
+    }
+
+    let ygen = DjNative.dj_yt_gen()
+    let ysrch = DjNative.dj_yt_searching() != 0
+    if ygen != s.last_yt_gen || ysrch != s.yt_searching {
+        s.last_yt_gen = ygen
+        s.yt_searching = ysrch
+        let yst = c_str_buf_256 { mut buf => DjNative.dj_yt_status(mut buf) }
+        if !yst.is_empty() { s.yt_status = yst }
+        let ycnt = DjNative.dj_yt_count()
+        s.last_yt_count = ycnt
+        let ylist: Vec<YtTrack> = Vec.with_capacity(ycnt.to_u64())
+        for i in 0..ycnt {
+            ylist.push(YtTrack {
+                index: i,
+                id: c_str_buf_256 { mut buf => DjNative.dj_yt_id(i, mut buf) },
+                title: c_str_buf_256 { mut buf => DjNative.dj_yt_title(i, mut buf) },
+                channel: c_str_buf_256 { mut buf => DjNative.dj_yt_channel(i, mut buf) },
+                url: c_str_buf_512 { mut buf => DjNative.dj_yt_url(i, mut buf) },
+                dur_sec: DjNative.dj_yt_dur(i),
+            })
+        }
+        s.yt_results = ylist
+    }
+
+    let sp_gen = DjNative.dj_spotify_gen()
+    let sp_sync = DjNative.dj_spotify_syncing() != 0
+    if sp_gen != s.last_spotify_gen || sp_sync != s.spotify_syncing {
+        s.last_spotify_gen = sp_gen
+        s.spotify_syncing = sp_sync
+        let sps = c_str_buf_256 { mut buf => DjNative.dj_spotify_status(mut buf) }
+        if !sps.is_empty() { s.spotify_status = sps }
+        let spp = c_str_buf_256 { mut buf => DjNative.dj_spotify_playlist_name(mut buf) }
+        if !spp.is_empty() { s.spotify_playlist = spp }
+        let sp_cnt = DjNative.dj_spotify_count()
+        let slist: Vec<SpotifyTrack> = Vec.with_capacity(sp_cnt.to_u64())
+        for i in 0..sp_cnt {
+            slist.push(SpotifyTrack {
+                index: i,
+                title: c_str_buf_256 { mut buf => DjNative.dj_spotify_title(i, mut buf) },
+                artist: c_str_buf_256 { mut buf => DjNative.dj_spotify_artist(i, mut buf) },
+                album: c_str_buf_256 { mut buf => DjNative.dj_spotify_album(i, mut buf) },
+                local_path: c_str_buf_512 { mut buf => DjNative.dj_spotify_local_path(i, mut buf) },
+                uri: c_str_buf_256 { mut buf => DjNative.dj_spotify_uri(i, mut buf) },
+                dur_sec: DjNative.dj_spotify_dur(i),
+            })
+        }
+        s.spotify_tracks = slist
+    }
     let prev_gen_a = s.deck_a.wave_gen
     let prev_gen_b = s.deck_b.wave_gen
     let prev_has_a = s.deck_a.has_track
@@ -757,7 +835,7 @@ pub fn poll_engine(mut s: AppState) needs { DjNative } {
         if !clk.is_empty() { s.clock_str = clk }
 
         // Silent background OTA check 5s after startup
-        if !s.ota_auto_checked && s.tick_count > 300 {
+        if !s.ota_auto_checked && s.tick_count > 600 {
             s.ota_auto_checked = true
             let ver = c_str_buf_256 { mut buf => DjNative.dj_app_version(mut buf) }
             if !ver.is_empty() { s.app_version = ver }
@@ -771,26 +849,6 @@ pub fn poll_engine(mut s: AppState) needs { DjNative } {
         if !os.is_empty() { s.ota_status = os }
         if s.ota_state == 2 && prev_ota != 2 {
             s.status_banner = "Beta update v${s.ota_latest_ver} available — click ↑ v${s.ota_latest_ver} in top bar to install"
-        }
-
-        s.yt_searching = DjNative.dj_yt_searching() != 0
-        let yst = c_str_buf_256 { mut buf => DjNative.dj_yt_status(mut buf) }
-        if !yst.is_empty() { s.yt_status = yst }
-        let ycnt = DjNative.dj_yt_count()
-        if ycnt != s.last_yt_count {
-            s.last_yt_count = ycnt
-            let ylist: Vec<YtTrack> = Vec.with_capacity(ycnt.to_u64())
-            for i in 0..ycnt {
-                ylist.push(YtTrack {
-                    index: i,
-                    id: c_str_buf_256 { mut buf => DjNative.dj_yt_id(i, mut buf) },
-                    title: c_str_buf_256 { mut buf => DjNative.dj_yt_title(i, mut buf) },
-                    channel: c_str_buf_256 { mut buf => DjNative.dj_yt_channel(i, mut buf) },
-                    url: c_str_buf_512 { mut buf => DjNative.dj_yt_url(i, mut buf) },
-                    dur_sec: DjNative.dj_yt_dur(i),
-                })
-            }
-            s.yt_results = ylist
         }
 
         s.mi_searching = DjNative.dj_mi_searching() != 0
@@ -864,6 +922,21 @@ priv fn load_yt_into_deck(mut s: AppState, deck: i32, yt_idx: i32, force: bool) 
     }
 }
 
+priv fn load_spotify_into_deck(mut s: AppState, deck: i32, sp_idx: i32, force: bool) needs { DjNative } {
+    if deck_is_locked(s, deck, force) {
+        let dn = if deck == 0 { "1" } else { "2" }
+        s.status_banner = "Deck ${dn} is LOCKED while playing — hold Shift or unlock in footer"
+        return
+    }
+    let idx = sp_idx.to_u64()
+    if idx < s.spotify_tracks.len() {
+        let t = s.spotify_tracks[idx]
+        DjNative.dj_deck_load_spotify(deck, sp_idx)
+        let dn = if deck == 0 { "1" } else { "2" }
+        s.status_banner = "Loading Spotify '${t.title}' → Deck ${dn}..."
+    }
+}
+
 priv fn pick_idle_deck(s: AppState, force: bool) -> i32 {
     if !s.deck_a.playing && (!s.deck_a.has_track || s.deck_b.playing) { return 0 }
     if !s.deck_b.playing { return 1 }
@@ -873,12 +946,26 @@ priv fn pick_idle_deck(s: AppState, force: bool) -> i32 {
 
 priv fn run_yt_search(mut s: AppState) needs { DjNative } {
     let q = s.yt_field.value.trim()
-    if !q.is_empty() {
+    if q.is_empty() {
+        s.yt_searching = false
+        s.yt_results = []
+        s.last_yt_count = 0
+        s.yt_status = "Type to search YouTube or paste URL"
+        engine_yt_search("")
+    } else {
         s.yt_searching = true
-        s.yt_status = "Searching YouTube for '${q}'..."
+        s.yt_status = "Searching \"${q}\"..."
         s.status_banner = "Searching YouTube: ${q}"
         engine_yt_search(q)
     }
+}
+
+priv fn run_spotify_sync(mut s: AppState) needs { DjNative } {
+    let u = s.sp_field.value.trim()
+    s.spotify_syncing = true
+    s.spotify_status = if u.is_empty() { "Syncing SoFTTSeek Spotify DB..." } else { "Syncing Spotify URL..." }
+    s.status_banner = s.spotify_status.clone()
+    engine_spotify_sync(u)
 }
 
 priv fn run_mi_search(mut s: AppState) needs { DjNative } {
@@ -920,7 +1007,7 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
         }
         Msg.SetGenreFilter { genre } => {
             s.genre_filter = genre
-            if s.active_tab == BrowseTab.Soundboard || s.active_tab == BrowseTab.YouTube || s.active_tab == BrowseTab.Suggestions {
+            if s.active_tab == BrowseTab.Soundboard || s.active_tab == BrowseTab.YouTube || s.active_tab == BrowseTab.Spotify || s.active_tab == BrowseTab.Suggestions {
                 s.active_tab = BrowseTab.All
                 if s.view_mode == ViewMode.Soundboard { s.view_mode = ViewMode.Scope }
             }
@@ -932,7 +1019,7 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
                 s.last_sugg_sig = ""
                 rebuild_suggestions_if_needed(mut s)
             } else {
-                if s.active_tab == BrowseTab.YouTube || s.active_tab == BrowseTab.Soundboard {
+                if s.active_tab == BrowseTab.YouTube || s.active_tab == BrowseTab.Spotify || s.active_tab == BrowseTab.Soundboard {
                     s.active_tab = BrowseTab.All
                     if s.view_mode == ViewMode.Soundboard { s.view_mode = ViewMode.Scope }
                 }
@@ -972,7 +1059,12 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
         }
         Msg.SubmitActiveSearch => {
             if s.active_tab == BrowseTab.YouTube {
+                s.yt_debounce_ticks = 0u8
                 run_yt_search(mut s)
+                cmds.focus(ui.Id.none())
+                s.text_input_focused = false
+            } else if s.active_tab == BrowseTab.Spotify {
+                run_spotify_sync(mut s)
                 cmds.focus(ui.Id.none())
                 s.text_input_focused = false
             } else if s.active_tab == BrowseTab.Soundboard || s.view_mode == ViewMode.Soundboard {
@@ -992,6 +1084,8 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
             let root = ui.Id.root().child("root")
             let target_id = if s.active_tab == BrowseTab.YouTube {
                 root.child("browser-split").child("main-pane").child("yt-pane").child("yt-bar").child("yt-query")
+            } else if s.active_tab == BrowseTab.Spotify {
+                root.child("browser-split").child("main-pane").child("sp-pane").child("sp-bar").child("sp-query")
             } else if s.active_tab == BrowseTab.Soundboard || s.view_mode == ViewMode.Soundboard {
                 root.child("browser-split").child("main-pane").child("sb-full").child("mi-browser").child("mi-srow").child("mi-query")
             } else {
@@ -1282,9 +1376,9 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
             let d = if deck == 0 { s.deck_a } else { s.deck_b }
             s.eq_drag_start_val = if band == 0 { d.eq_low } else if band == 1 { d.eq_mid } else { d.eq_high }
         }
-        Msg.EqDragMove { deck, band, dy, fine } => {
+        Msg.EqDragMove { deck, band, dx, dy, fine } => {
             let sens = if fine { 320.0 } else { 95.0 }
-            let raw = s.eq_drag_start_val - dy / sens
+            let raw = s.eq_drag_start_val + (dx - dy) / sens
             let detented = if raw > 0.975 && raw < 1.025 { 1.0 } else { raw }
             let cl = if detented < 0.0 { 0.0 } else if detented > 2.0 { 2.0 } else { detented }
             DjNative.dj_deck_set_eq(deck, band, cl)
@@ -1322,9 +1416,9 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
         Msg.FilterDragStart { deck } => {
             s.filter_drag_start = if deck == 0 { s.deck_a.filter } else { s.deck_b.filter }
         }
-        Msg.FilterDragMove { deck, dy } => {
-            let raw = s.filter_drag_start - dy / 95.0
-            let det = if raw > -0.04 && raw < 0.04 { 0.0 } else { raw }
+        Msg.FilterDragMove { deck, dx, dy } => {
+            let raw = s.filter_drag_start + (dx - dy) / 95.0
+            let det = if raw > -0.025 && raw < 0.025 { 0.0 } else { raw }
             let cl = if det < -1.0 { -1.0 } else if det > 1.0 { 1.0 } else { det }
             DjNative.dj_deck_set_filter(deck, cl)
             if deck == 0 { s.deck_a.filter = cl } else { s.deck_b.filter = cl }
@@ -1405,10 +1499,18 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
             if s.active_tab == BrowseTab.YouTube {
                 let n = s.yt_results.len()
                 if n > 0 {
-                    let cur_i: i64 = if s.selected_row >= 10000 { (s.selected_row - 10000).to_i64() } else { -1 }
+                    let cur_i: i64 = if s.selected_row >= 10000 && s.selected_row < 20000 { (s.selected_row - 10000).to_i64() } else { -1 }
                     let nxt = cur_i + dir.to_i64()
                     let cl = if nxt < 0 { 0 } else if nxt >= n.to_i64() { n.to_i64() - 1 } else { nxt }
                     s.selected_row = 10000 + cl.to_i32()
+                }
+            } else if s.active_tab == BrowseTab.Spotify {
+                let n = s.spotify_tracks.len()
+                if n > 0 {
+                    let cur_i: i64 = if s.selected_row >= 20000 { (s.selected_row - 20000).to_i64() } else { -1 }
+                    let nxt = cur_i + dir.to_i64()
+                    let cl = if nxt < 0 { 0 } else if nxt >= n.to_i64() { n.to_i64() - 1 } else { nxt }
+                    s.selected_row = 20000 + cl.to_i32()
                 }
             } else {
                 let vis = visible_track_indices(s)
@@ -1424,7 +1526,9 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
             }
         }
         Msg.LoadSelectedToDeck { deck, force } => {
-            if s.selected_row >= 10000 {
+            if s.selected_row >= 20000 {
+                load_spotify_into_deck(mut s, deck, s.selected_row - 20000, force)
+            } else if s.selected_row >= 10000 {
                 load_yt_into_deck(mut s, deck, s.selected_row - 10000, force)
             } else if s.selected_row >= 0 {
                 load_lib_into_deck(mut s, deck, s.selected_row, force)
@@ -1446,10 +1550,18 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
                 load_yt_into_deck(mut s, d, yt_idx, force)
             }
         }
-        Msg.TrackDragStart { is_youtube, index, title, x, y } => {
+        Msg.DoubleClickSpotifyTrack { sp_idx, force } => {
+            let d = pick_idle_deck(s, force)
+            if d < 0 {
+                s.status_banner = "Both decks are playing & LOCKED — hold Shift to force load"
+            } else {
+                load_spotify_into_deck(mut s, d, sp_idx, force)
+            }
+        }
+        Msg.TrackDragStart { source_kind, index, title, x, y } => {
             let tl = s.view_mode == ViewMode.Timeline
             let td = hit_test_deck_drop(x, y, s.win_w, s.show_shortcuts, tl)
-            s.dragging = Option.Some(DragTrack { is_youtube, index, title, x, y, target_deck: td })
+            s.dragging = Option.Some(DragTrack { source_kind, index, title, x, y, target_deck: td })
         }
         Msg.TrackDragMove { x, y } => {
             let prev = std.mem.replace(mut s.dragging, Option.None)
@@ -1457,7 +1569,7 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
                 let tl = s.view_mode == ViewMode.Timeline
                 let td = hit_test_deck_drop(x, y, s.win_w, s.show_shortcuts, tl)
                 s.dragging = Option.Some(DragTrack {
-                    is_youtube: d.is_youtube, index: d.index, title: d.title, x, y, target_deck: td,
+                    source_kind: d.source_kind, index: d.index, title: d.title, x, y, target_deck: td,
                 })
             }
         }
@@ -1467,7 +1579,9 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
                 let tl = s.view_mode == ViewMode.Timeline
                 let td = hit_test_deck_drop(x, y, s.win_w, s.show_shortcuts, tl)
                 if td == 0 || td == 1 {
-                    if d.is_youtube {
+                    if d.source_kind == 2 {
+                        load_spotify_into_deck(mut s, td, d.index, force)
+                    } else if d.source_kind == 1 {
                         load_yt_into_deck(mut s, td, d.index, force)
                     } else {
                         load_lib_into_deck(mut s, td, d.index, force)
@@ -1479,9 +1593,28 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
 
         Msg.LoadLibTrack { deck, lib_idx, force } => load_lib_into_deck(mut s, deck, lib_idx, force)
         Msg.LoadYtTrack { deck, yt_idx, force } => load_yt_into_deck(mut s, deck, yt_idx, force)
+        Msg.LoadSpotifyTrack { deck, sp_idx, force } => load_spotify_into_deck(mut s, deck, sp_idx, force)
         Msg.SearchFieldChange { change } => { let _ = s.search_field.apply_change(change) }
-        Msg.YtFieldChange { change } => { let _ = s.yt_field.apply_change(change) }
-        Msg.RunYtSearch => run_yt_search(mut s)
+        Msg.YtFieldChange { change } => {
+            let prev_q = s.yt_field.value.clone()
+            let _ = s.yt_field.apply_change(change)
+            if s.yt_field.value != prev_q {
+                let q = s.yt_field.value.trim()
+                if q.is_empty() {
+                    s.yt_debounce_ticks = 0u8
+                    run_yt_search(mut s)
+                } else {
+                    s.yt_status = "Searching \"${q}\"..."
+                    s.yt_debounce_ticks = 14u8 // ~112ms live search debounce!
+                }
+            }
+        }
+        Msg.RunYtSearch => {
+            s.yt_debounce_ticks = 0u8
+            run_yt_search(mut s)
+        }
+        Msg.SpFieldChange { change } => { let _ = s.sp_field.apply_change(change) }
+        Msg.RunSpotifySync => run_spotify_sync(mut s)
         Msg.MiFieldChange { change } => { let _ = s.mi_field.apply_change(change) }
         Msg.RunMiSearch => run_mi_search(mut s)
         Msg.RescanLibrary => {

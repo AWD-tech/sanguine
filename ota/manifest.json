@@ -1,6 +1,6 @@
 {
-  "version": "0.2.1",
-  "url": "https://github.com/AWD-tech/sanguine/releases/download/v0.2.1/Sanguine-macOS-arm64.zip",
-  "sha256": "9a2e5ac3f3cf38efd0f252ca08317b36600e80924ffad9769adcd39edc2779ab",
-  "notes": "Sanguine v0.2.1: Fix choppy CoreAudio/WSOLA playback, FSEvents instant SoFTTSeek sync, fast IPv4 YouTube connectivity, responsive layout scaling, working MyInstants 3D SFX pads, and new red penguin vinyl icon."
+  "version": "0.2.2",
+  "url": "https://github.com/AWD-tech/sanguine/releases/download/v0.2.2/Sanguine-macOS-arm64.zip",
+  "sha256": "61175914f69bfd13404305b1780b7d307fdeb37ee669cfee8d47727d1a3fc0ea",
+  "notes": "Sanguine v0.2.2: Cute Mac-style all-red penguin icon + runtime Dock icon fix, fixed [1]/[2]/Hot Cue/Soundboard clicks, XY Filter/EQ knob drag + sweep, resize-proof layout, smooth 120Hz mipmap waveform without shimmer, header & search vertical alignment, empty YouTube bar with fast live typed search, and Spotify Sync."
 }

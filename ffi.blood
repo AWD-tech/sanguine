@@ -2,6 +2,7 @@ namespace blood_dj
 
 extern service DjNative {
     fn dj_init() -> i32 = "dj_init"
+    fn dj_apply_app_icon() = "dj_apply_app_icon"
     fn dj_shutdown() = "dj_shutdown"
 
     fn dj_deck_load_file(deck: i32, path: std.ffi.CStr, title: std.ffi.CStr, artist: std.ffi.CStr, genre: std.ffi.CStr) = "dj_deck_load_file"
@@ -120,6 +121,7 @@ extern service DjNative {
     fn dj_lib_path(idx: i32, mut dst: [u8]) -> u64 = "dj_lib_path"
 
     fn dj_yt_count() -> i32 = "dj_yt_count"
+    fn dj_yt_gen() -> u64 = "dj_yt_gen"
     fn dj_yt_searching() -> i32 = "dj_yt_searching"
     fn dj_yt_dur(idx: i32) -> f32 = "dj_yt_dur"
     fn dj_yt_title(idx: i32, mut dst: [u8]) -> u64 = "dj_yt_title"
@@ -127,6 +129,20 @@ extern service DjNative {
     fn dj_yt_url(idx: i32, mut dst: [u8]) -> u64 = "dj_yt_url"
     fn dj_yt_id(idx: i32, mut dst: [u8]) -> u64 = "dj_yt_id"
     fn dj_yt_status(mut dst: [u8]) -> u64 = "dj_yt_status"
+
+    fn dj_spotify_sync(url: std.ffi.CStr) = "dj_spotify_sync"
+    fn dj_deck_load_spotify(deck: i32, idx: i32) = "dj_deck_load_spotify"
+    fn dj_spotify_count() -> i32 = "dj_spotify_count"
+    fn dj_spotify_gen() -> u64 = "dj_spotify_gen"
+    fn dj_spotify_syncing() -> i32 = "dj_spotify_syncing"
+    fn dj_spotify_dur(idx: i32) -> f32 = "dj_spotify_dur"
+    fn dj_spotify_title(idx: i32, mut dst: [u8]) -> u64 = "dj_spotify_title"
+    fn dj_spotify_artist(idx: i32, mut dst: [u8]) -> u64 = "dj_spotify_artist"
+    fn dj_spotify_album(idx: i32, mut dst: [u8]) -> u64 = "dj_spotify_album"
+    fn dj_spotify_local_path(idx: i32, mut dst: [u8]) -> u64 = "dj_spotify_local_path"
+    fn dj_spotify_uri(idx: i32, mut dst: [u8]) -> u64 = "dj_spotify_uri"
+    fn dj_spotify_status(mut dst: [u8]) -> u64 = "dj_spotify_status"
+    fn dj_spotify_playlist_name(mut dst: [u8]) -> u64 = "dj_spotify_playlist_name"
 
     fn dj_mi_count() -> i32 = "dj_mi_count"
     fn dj_mi_searching() -> i32 = "dj_mi_searching"
@@ -210,6 +226,17 @@ pub fn engine_add_local_file(path: str) needs { DjNative } {
         try {
             let cp = std.ffi.CStr.from_str(path)?
             DjNative.dj_lib_add_local_file(cp)
+        } catch {
+            std.Malformed { .. } => ()
+        }
+    }
+}
+
+pub fn engine_spotify_sync(url: str) needs { DjNative } {
+    provide { std.mem.Arena } {
+        try {
+            let cu = std.ffi.CStr.from_str(url)?
+            DjNative.dj_spotify_sync(cu)
         } catch {
             std.Malformed { .. } => ()
         }
