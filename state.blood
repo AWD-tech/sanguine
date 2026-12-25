@@ -349,7 +349,7 @@ pub struct AppState {
     pub shot_taken: bool = false
 
     // OTA Beta Auto-Updater State
-    pub app_version: str = "0.2.2"
+    pub app_version: str = "0.2.3"
     pub ota_state: i32 = 0
     pub ota_latest_ver: str = ""
     pub ota_status: str = ""

@@ -1,6 +1,6 @@
 {
-  "version": "0.2.2",
-  "url": "https://github.com/AWD-tech/sanguine/releases/download/v0.2.2/Sanguine-macOS-arm64.zip",
-  "sha256": "61175914f69bfd13404305b1780b7d307fdeb37ee669cfee8d47727d1a3fc0ea",
-  "notes": "Sanguine v0.2.2: Cute Mac-style all-red penguin icon + runtime Dock icon fix, fixed [1]/[2]/Hot Cue/Soundboard clicks, XY Filter/EQ knob drag + sweep, resize-proof layout, smooth 120Hz mipmap waveform without shimmer, header & search vertical alignment, empty YouTube bar with fast live typed search, and Spotify Sync."
+  "version": "0.2.3",
+  "url": "https://github.com/AWD-tech/sanguine/releases/download/v0.2.3/Sanguine-macOS-arm64.zip",
+  "sha256": "04a31c753926eb1c7e73c128134c7319efe54cafa0ebb8b997e0c422a0618ffe",
+  "notes": "Sanguine v0.2.3: Self-contained M-series macOS 12.0+ build with native CoreAudio ExtAudioFile decoder (no Homebrew/ffmpeg required), bundled yt-dlp helper, ad-hoc bundle signing, and distributable Sanguine.dmg packager."
 }
