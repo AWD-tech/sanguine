@@ -318,12 +318,14 @@ pub struct AppState {
     pub sb_total_voices: i32 = 0
     pub selected_assign_pad: i32 = 0
     pub status_banner: str = "Sanguine ready · SoFTTSeek auto-sync active · Drag tracks to Deck 1 / Deck 2"
+    pub softtseek_status: i32 = 1 // 0=not found, 1=synced, 2=LIVE running
+    pub yt_ready: i32 = 1         // 0=offline/missing yt-dlp, 1=ready
     pub tick_count: u64 = 0
     pub auto_loaded_initial: bool = false
     pub shot_taken: bool = false
 
     // OTA Beta Auto-Updater State
-    pub app_version: str = "0.2.0"
+    pub app_version: str = "0.2.1"
     pub ota_state: i32 = 0
     pub ota_latest_ver: str = ""
     pub ota_status: str = ""
@@ -708,7 +710,49 @@ pub fn poll_engine(mut s: AppState) needs { DjNative } {
         rebuild_suggestions_if_needed(mut s)
     }
 
+    // Instant FSEvents SoFTTSeek sync: check atomic lib_gen every 16ms tick (<1ns atomic read!)
+    s.lib_scanning = DjNative.dj_lib_scanning() != 0
+    let lgen = DjNative.dj_lib_gen()
+    let cnt = DjNative.dj_lib_count()
+    if lgen != s.last_lib_gen || cnt.to_u64() != s.tracks.len() || (s.tick_count % 180 == 1) {
+        let prev_len = s.tracks.len()
+        s.last_lib_gen = lgen
+        let items: Vec<TrackInfo> = Vec.with_capacity(cnt.to_u64())
+        for i in 0..cnt {
+            items.push(TrackInfo {
+                index: i,
+                title: c_str_buf_256 { mut buf => DjNative.dj_lib_title(i, mut buf) },
+                artist: c_str_buf_256 { mut buf => DjNative.dj_lib_artist(i, mut buf) },
+                genre: c_str_buf_256 { mut buf => DjNative.dj_lib_genre(i, mut buf) },
+                path: c_str_buf_512 { mut buf => DjNative.dj_lib_path(i, mut buf) },
+                source: DjNative.dj_lib_source(i),
+                duration_sec: DjNative.dj_lib_dur(i),
+                bpm: DjNative.dj_lib_bpm(i),
+                cam_num: DjNative.dj_lib_cam_num(i),
+                cam_maj: DjNative.dj_lib_cam_maj(i),
+            })
+        }
+        s.tracks = items
+        apply_track_sort(mut s)
+        if prev_len > 0 && s.tracks.len() > prev_len {
+            let added = s.tracks.len() - prev_len
+            s.status_banner = "SoFTTSeek instant sync: +${added} new track(s) detected"
+        }
+        if !s.auto_loaded_initial && s.tracks.len() >= 1 && !s.deck_a.has_track && !s.deck_a.loading {
+            s.auto_loaded_initial = true
+            let t0 = s.tracks[0]
+            engine_load_file(0, t0.path, t0.title, t0.artist, t0.genre)
+            if s.tracks.len() >= 2 {
+                let t1 = s.tracks[1]
+                engine_load_file(1, t1.path, t1.title, t1.artist, t1.genre)
+            }
+        }
+    }
+
     if slow_poll {
+        s.softtseek_status = DjNative.dj_softtseek_status()
+        s.yt_ready = DjNative.dj_yt_ready()
+
         let clk = c_str_buf_256 { mut buf => DjNative.dj_clock_hhmm(mut buf) }
         if !clk.is_empty() { s.clock_str = clk }
 
@@ -727,44 +771,6 @@ pub fn poll_engine(mut s: AppState) needs { DjNative } {
         if !os.is_empty() { s.ota_status = os }
         if s.ota_state == 2 && prev_ota != 2 {
             s.status_banner = "Beta update v${s.ota_latest_ver} available — click ↑ v${s.ota_latest_ver} in top bar to install"
-        }
-
-        s.lib_scanning = DjNative.dj_lib_scanning() != 0
-        let lgen = DjNative.dj_lib_gen()
-        let cnt = DjNative.dj_lib_count()
-        if lgen != s.last_lib_gen || cnt.to_u64() != s.tracks.len() || (s.tick_count % 180 == 1) {
-            let prev_len = s.tracks.len()
-            s.last_lib_gen = lgen
-            let items: Vec<TrackInfo> = Vec.with_capacity(cnt.to_u64())
-            for i in 0..cnt {
-                items.push(TrackInfo {
-                    index: i,
-                    title: c_str_buf_256 { mut buf => DjNative.dj_lib_title(i, mut buf) },
-                    artist: c_str_buf_256 { mut buf => DjNative.dj_lib_artist(i, mut buf) },
-                    genre: c_str_buf_256 { mut buf => DjNative.dj_lib_genre(i, mut buf) },
-                    path: c_str_buf_512 { mut buf => DjNative.dj_lib_path(i, mut buf) },
-                    source: DjNative.dj_lib_source(i),
-                    duration_sec: DjNative.dj_lib_dur(i),
-                    bpm: DjNative.dj_lib_bpm(i),
-                    cam_num: DjNative.dj_lib_cam_num(i),
-                    cam_maj: DjNative.dj_lib_cam_maj(i),
-                })
-            }
-            s.tracks = items
-            apply_track_sort(mut s)
-            if prev_len > 0 && s.tracks.len() > prev_len {
-                let added = s.tracks.len() - prev_len
-                s.status_banner = "SoFTTSeek auto-sync: +${added} new track(s) detected"
-            }
-            if !s.auto_loaded_initial && s.tracks.len() >= 1 && !s.deck_a.has_track && !s.deck_a.loading {
-                s.auto_loaded_initial = true
-                let t0 = s.tracks[0]
-                engine_load_file(0, t0.path, t0.title, t0.artist, t0.genre)
-                if s.tracks.len() >= 2 {
-                    let t1 = s.tracks[1]
-                    engine_load_file(1, t1.path, t1.title, t1.artist, t1.genre)
-                }
-            }
         }
 
         s.yt_searching = DjNative.dj_yt_searching() != 0

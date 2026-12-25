@@ -88,6 +88,8 @@ extern service DjNative {
     fn dj_is_recording() -> i32 = "dj_is_recording"
     fn dj_rec_sec() -> f32 = "dj_rec_sec"
     fn dj_xf_curve() -> i32 = "dj_xf_curve"
+    fn dj_softtseek_status() -> i32 = "dj_softtseek_status"
+    fn dj_yt_ready() -> i32 = "dj_yt_ready"
 
     fn dj_last_rec_path(mut dst: [u8]) -> u64 = "dj_last_rec_path"
     fn dj_env_shot_path(mut dst: [u8]) -> u64 = "dj_env_shot_path"
