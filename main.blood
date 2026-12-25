@@ -15,8 +15,9 @@ priv fn is_search_field_id(fid: ui.Id) -> bool {
     let root = ui.Id.root().child("root")
     let lib_id = root.child("lib-toolbar").child("ltb-r").child("ltb-srch-wrap").child("lib-search")
     let yt_id = root.child("browser-split").child("main-pane").child("yt-pane").child("yt-bar").child("yt-query")
+    let sp_id = root.child("browser-split").child("main-pane").child("sp-pane").child("sp-bar").child("sp-query")
     let mi_id = root.child("browser-split").child("main-pane").child("sb-full").child("mi-browser").child("mi-srow").child("mi-query")
-    fid == lib_id || fid == yt_id || fid == mi_id
+    fid == lib_id || fid == yt_id || fid == sp_id || fid == mi_id
 }
 
 priv fn refresh_waveform_textures(mut s: AppState, mut win: ui.Window) needs { DjNative, ui.WindowHost } {
@@ -109,7 +110,7 @@ pub fn main() -> u8 {
             { _s, mut sh =>
                 sh.window_with(ui.app.MAIN, "Sanguine", win_spec)
                 sh.on_change { info => Msg.WindowResized { w: info.w, h: info.h } }
-                sh.every("tick", std.time.millis(16), Msg.Tick)
+                sh.every("tick", std.time.millis(8), Msg.Tick)
             },
             { _id, s, mut v => draw_app(s, mut v) },
             { mut s, move msg, mut cmds => handle_msg(mut s, move msg, mut cmds) },
@@ -126,11 +127,12 @@ pub fn main() -> u8 {
                         focus_changed = true
                     }
                     if !state.icons_loaded {
+                        DjNative.dj_apply_app_icon()
                         state.icons = load_icons(mut lw.sh)
                         state.icons_loaded = true
                     }
                     refresh_waveform_textures(mut state, mut lw.sh)
-                    if !shot_path.is_empty() && !state.shot_taken && state.deck_a.has_track && state.deck_b.has_track && state.tick_count > 160 {
+                    if !shot_path.is_empty() && !state.shot_taken && state.deck_a.has_track && state.deck_b.has_track && state.tick_count > 300 {
                         let ok = lw.sh.screenshot(shot_path)
                         if ok { state.shot_taken = true }
                     }
