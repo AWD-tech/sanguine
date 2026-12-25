@@ -20,7 +20,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define DJ_APP_VERSION "0.2.2"
+#define DJ_APP_VERSION "0.2.3"
 #define DJ_ENV_BLOCK 64
 #define DJ_MAX_SPOTIFY 256
 #define DJ_OTA_MANIFEST_URL "https://raw.githubusercontent.com/AWD-tech/sanguine/main/ota/manifest.json"
@@ -1880,9 +1880,77 @@ uint64_t dj_render_overview_wave_rgba(int32_t deck, float zoom, uint8_t *rgba, s
     return (uint64_t)(total_px * 4);
 }
 
-/* -------------------- Decode Audio via ffmpeg -------------------- */
-static float *decode_file_ffmpeg(const char *path, uint64_t *out_frames) {
+/* -------------------- Native CoreAudio ExtAudioFile + ffmpeg Fallback Decoder -------------------- */
+static float *decode_file_coreaudio(const char *path, uint64_t *out_frames) {
     *out_frames = 0;
+    if (!path || !path[0]) return NULL;
+    CFURLRef url = CFURLCreateFromFileSystemRepresentation(kCFAllocatorDefault, (const UInt8 *)path, (CFIndex)strlen(path), false);
+    if (!url) return NULL;
+    ExtAudioFileRef ext = NULL;
+    OSStatus err = ExtAudioFileOpenURL(url, &ext);
+    CFRelease(url);
+    if (err != noErr || !ext) return NULL;
+
+    AudioStreamBasicDescription fmt;
+    memset(&fmt, 0, sizeof(fmt));
+    fmt.mSampleRate = (Float64)DJ_SAMPLE_RATE;
+    fmt.mFormatID = kAudioFormatLinearPCM;
+    fmt.mFormatFlags = kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked;
+    fmt.mBytesPerPacket = 8;
+    fmt.mFramesPerPacket = 1;
+    fmt.mBytesPerFrame = 8;
+    fmt.mChannelsPerFrame = 2;
+    fmt.mBitsPerChannel = 32;
+    if (ExtAudioFileSetProperty(ext, kExtAudioFileProperty_ClientDataFormat, sizeof(fmt), &fmt) != noErr) {
+        ExtAudioFileDispose(ext);
+        return NULL;
+    }
+
+    size_t cap_floats = DJ_SAMPLE_RATE * 2 * 16;
+    size_t len_floats = 0;
+    float *buf = (float *)malloc(cap_floats * sizeof(float));
+    if (!buf) { ExtAudioFileDispose(ext); return NULL; }
+
+    const UInt32 chunk_frames = 16384;
+    float *chunk = (float *)malloc((size_t)chunk_frames * 2 * sizeof(float));
+    if (!chunk) { free(buf); ExtAudioFileDispose(ext); return NULL; }
+
+    const size_t max_floats = (size_t)DJ_SAMPLE_RATE * 2 * 900;
+    while (len_floats < max_floats) {
+        UInt32 n_frames = chunk_frames;
+        AudioBufferList abl;
+        abl.mNumberBuffers = 1;
+        abl.mBuffers[0].mNumberChannels = 2;
+        abl.mBuffers[0].mDataByteSize = chunk_frames * 8;
+        abl.mBuffers[0].mData = chunk;
+        err = ExtAudioFileRead(ext, &n_frames, &abl);
+        if (err != noErr || n_frames == 0) break;
+        size_t n = (size_t)n_frames * 2;
+        if (len_floats + n > max_floats) n = max_floats - len_floats;
+        if (len_floats + n > cap_floats) {
+            cap_floats *= 2;
+            if (cap_floats < len_floats + n) cap_floats = len_floats + n;
+            float *nb = (float *)realloc(buf, cap_floats * sizeof(float));
+            if (!nb) { free(chunk); free(buf); ExtAudioFileDispose(ext); return NULL; }
+            buf = nb;
+        }
+        memcpy(buf + len_floats, chunk, n * sizeof(float));
+        len_floats += n;
+    }
+    free(chunk);
+    ExtAudioFileDispose(ext);
+    if (len_floats < 2) { free(buf); return NULL; }
+    *out_frames = len_floats / 2;
+    return buf;
+}
+
+static float *decode_file_ffmpeg(const char *path, uint64_t *out_frames) {
+    float *ca_pcm = decode_file_coreaudio(path, out_frames);
+    if (ca_pcm && *out_frames >= 100) return ca_pcm;
+    free(ca_pcm);
+    *out_frames = 0;
+    if (!G.ffmpeg_path[0] || access(G.ffmpeg_path, X_OK) != 0) return NULL;
+
     char esc[DJ_STR_PATH * 2];
     shell_escape(path, esc, sizeof(esc));
     char cmd[DJ_STR_PATH * 3];
@@ -3436,9 +3504,22 @@ int32_t dj_init(void) {
     snprintf(G.cache_dir, sizeof(G.cache_dir), "%s/.cache/blood-dj", home);
     ensure_dir(G.cache_dir);
 
+    char bundled_yt[DJ_STR_PATH] = "";
+    char exe_buf[DJ_STR_PATH] = "";
+    uint32_t exe_sz = sizeof(exe_buf);
+    if (_NSGetExecutablePath(exe_buf, &exe_sz) == 0) {
+        char real_exe[DJ_STR_PATH];
+        if (realpath(exe_buf, real_exe)) str_copy(exe_buf, sizeof(exe_buf), real_exe);
+        char *slash = strrchr(exe_buf, '/');
+        if (slash) {
+            *slash = '\0';
+            snprintf(bundled_yt, sizeof(bundled_yt), "%s/../Helpers/yt-dlp", exe_buf);
+        }
+    }
     char local_yt[DJ_STR_PATH];
     snprintf(local_yt, sizeof(local_yt), "%s/.local/bin/yt-dlp", home);
     const char *yt_cands[] = {
+        bundled_yt[0] ? bundled_yt : "/nonexistent",
         "/opt/homebrew/bin/yt-dlp",
         "/usr/local/bin/yt-dlp",
         local_yt,
@@ -3450,7 +3531,7 @@ int32_t dj_init(void) {
     find_exec_bin(node_cands, G.node_path, sizeof(G.node_path), "");
 
     const char *ff_cands[] = { "/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", NULL };
-    find_exec_bin(ff_cands, G.ffmpeg_path, sizeof(G.ffmpeg_path), "ffmpeg");
+    find_exec_bin(ff_cands, G.ffmpeg_path, sizeof(G.ffmpeg_path), "");
 
     const char *curl_cands[] = { "/usr/bin/curl", "/opt/homebrew/bin/curl", NULL };
     find_exec_bin(curl_cands, G.curl_path, sizeof(G.curl_path), "curl");
