@@ -1,0 +1,26 @@
+# Sanguine
+
+Native macOS ARM64 DJ console and live soundboard built in **Blood** + CoreAudio C DSP.
+
+## Features
+- **Serato DJ Pro Inspired Console**: 2× Retina 60fps C-rasterized RGB waveforms with pixel-font bar numbers, transient markers, beat grids, 8-pad (`2×4`) Hot Cues, direct Auto-Loop (`1/4`–`32`) + selectable Beatjump, phase-compensated LR4 3-band EQ + bipolar Color Filter, and dual-zone 33.3 RPM virtual vinyl platters.
+- **Music Sources**:
+  - **YouTube**: Live search & URL streaming via `yt-dlp` + `ffmpeg` (focus-safe typing — Spacebar and letters work freely inside all search bars).
+  - **SoFTTSeek Auto-Sync**: Reads `~/Library/Application Support/SoFTTSeek/softtseek.db` and watches SoFTTSeek & Local folders every 2 seconds automatically.
+  - **Local Device**: Scans `~/Music`, `~/Downloads`, and supports native macOS file/folder import.
+- **Harmonic Smart Mix Engine**: Ranks next tracks by Camelot Wheel (`1A–12B`), direct & half/double-time BPM, and genre compatibility.
+- **MyInstants 3D Soundboard**: 8 arcade pads (`F1–F8`) with **POLY** (64 voices) & **MONO** retrigger modes, per-pad volume & mute, live MyInstants browser with audition preview, and Funk Flex Bomb / Airhorn / Siren / Rewind / Scratch / Vine Boom defaults.
+- **OTA Beta Updates**: Built-in GitHub OTA updater (`ota/manifest.json` + GitHub Releases) with SHA-256 verification and atomic self-relaunch.
+
+## Build & Install
+```bash
+blood check && blood test && sh build_app.sh
+cp -R ./Sanguine.app /Applications/Sanguine.app
+xattr -cr /Applications/Sanguine.app
+```
+
+## Push an OTA Beta Update to Testers
+```bash
+chmod +x scripts/push_ota_beta.sh
+./scripts/push_ota_beta.sh 0.2.1 "Release notes here"
+```

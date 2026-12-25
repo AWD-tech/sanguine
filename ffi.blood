@@ -1,0 +1,215 @@
+namespace blood_dj
+
+extern service DjNative {
+    fn dj_init() -> i32 = "dj_init"
+    fn dj_shutdown() = "dj_shutdown"
+
+    fn dj_deck_load_file(deck: i32, path: std.ffi.CStr, title: std.ffi.CStr, artist: std.ffi.CStr, genre: std.ffi.CStr) = "dj_deck_load_file"
+    fn dj_deck_load_youtube(deck: i32, url: std.ffi.CStr, yt_id: std.ffi.CStr, title: std.ffi.CStr, channel: std.ffi.CStr) = "dj_deck_load_youtube"
+    fn dj_deck_toggle_play(deck: i32) = "dj_deck_toggle_play"
+    fn dj_deck_cue(deck: i32) = "dj_deck_cue"
+    fn dj_deck_hot_cue(deck: i32, slot: i32, clear: i32) = "dj_deck_hot_cue"
+    fn dj_deck_scrub_begin(deck: i32) = "dj_deck_scrub_begin"
+    fn dj_deck_scrub_move(deck: i32, delta_sec: f32) = "dj_deck_scrub_move"
+    fn dj_deck_scrub_offset(deck: i32, delta_sec: f32) = "dj_deck_scrub_offset"
+    fn dj_deck_scrub_to(deck: i32, target_sec: f32) = "dj_deck_scrub_to"
+    fn dj_deck_scrub_end(deck: i32) = "dj_deck_scrub_end"
+    fn dj_deck_jump_transient(deck: i32, dir: i32) = "dj_deck_jump_transient"
+    fn dj_deck_toggle_snap(deck: i32) = "dj_deck_toggle_snap"
+    fn dj_deck_seek_norm(deck: i32, norm: f32) = "dj_deck_seek_norm"
+    fn dj_deck_seek_delta_sec(deck: i32, delta_sec: f32) = "dj_deck_seek_delta_sec"
+    fn dj_deck_beatjump(deck: i32, beats: i32) = "dj_deck_beatjump"
+    fn dj_deck_nudge(deck: i32, amount: f32) = "dj_deck_nudge"
+    fn dj_deck_set_pitch(deck: i32, pitch: f32) = "dj_deck_set_pitch"
+    fn dj_deck_set_key_lock(deck: i32, enabled: i32) = "dj_deck_set_key_lock"
+    fn dj_deck_sync(deck: i32) = "dj_deck_sync"
+    fn dj_deck_unsync(deck: i32) = "dj_deck_unsync"
+    fn dj_deck_set_first_beat(deck: i32) = "dj_deck_set_first_beat"
+    fn dj_deck_shift_grid(deck: i32, delta_ms: f32) = "dj_deck_shift_grid"
+    fn dj_deck_scale_bpm(deck: i32, factor: f32) = "dj_deck_scale_bpm"
+    fn dj_deck_toggle_loop(deck: i32) = "dj_deck_toggle_loop"
+    fn dj_deck_activate_loop_beats(deck: i32, beats: i32) = "dj_deck_activate_loop_beats"
+    fn dj_deck_set_loop_beats(deck: i32, beats: i32) = "dj_deck_set_loop_beats"
+    fn dj_deck_set_gain(deck: i32, gain: f32) = "dj_deck_set_gain"
+    fn dj_deck_set_eq(deck: i32, band: i32, val: f32) = "dj_deck_set_eq"
+    fn dj_deck_set_filter(deck: i32, val: f32) = "dj_deck_set_filter"
+    fn dj_deck_toggle_kill(deck: i32, band: i32) = "dj_deck_toggle_kill"
+    fn dj_set_crossfader(val: f32) = "dj_set_crossfader"
+    fn dj_set_xf_curve(curve: i32) = "dj_set_xf_curve"
+    fn dj_set_master_vol(val: f32) = "dj_set_master_vol"
+
+    fn dj_render_scroll_wave_rgba(deck: i32, zoom: f32, mut rgba: [u8], w: i32, h: i32) -> u64 = "dj_render_scroll_wave_rgba"
+    fn dj_render_overview_wave_rgba(deck: i32, zoom: f32, mut rgba: [u8], w: i32, h: i32) -> u64 = "dj_render_overview_wave_rgba"
+
+    fn dj_sb_set_poly(poly: i32) = "dj_sb_set_poly"
+    fn dj_sb_is_poly() -> i32 = "dj_sb_is_poly"
+    fn dj_sb_set_master_vol(val: f32) = "dj_sb_set_master_vol"
+    fn dj_sb_set_pad_vol(pad: i32, val: f32) = "dj_sb_set_pad_vol"
+    fn dj_sb_trigger(pad: i32) -> i32 = "dj_sb_trigger"
+    fn dj_sb_stop_pad(pad: i32) = "dj_sb_stop_pad"
+    fn dj_sb_stop_all() = "dj_sb_stop_all"
+    fn dj_sb_assign_myinstant(pad: i32, mi_index: i32) = "dj_sb_assign_myinstant"
+    fn dj_mi_preview(mi_index: i32) = "dj_mi_preview"
+    fn dj_mi_search(query: std.ffi.CStr) = "dj_mi_search"
+
+    fn dj_yt_search(query: std.ffi.CStr) = "dj_yt_search"
+    fn dj_lib_rescan() = "dj_lib_rescan"
+    fn dj_lib_add_local_file(path: std.ffi.CStr) = "dj_lib_add_local_file"
+    fn dj_open_softtseek_app() = "dj_open_softtseek_app"
+    fn dj_toggle_record() -> i32 = "dj_toggle_record"
+    fn dj_reveal_last_rec() = "dj_reveal_last_rec"
+
+    fn dj_deck_is_playing(d: i32) -> i32 = "dj_deck_is_playing"
+    fn dj_deck_is_loading(d: i32) -> i32 = "dj_deck_is_loading"
+    fn dj_deck_has_track(d: i32) -> i32 = "dj_deck_has_track"
+    fn dj_deck_is_snap(d: i32) -> i32 = "dj_deck_is_snap"
+    fn dj_deck_is_synced(d: i32) -> i32 = "dj_deck_is_synced"
+    fn dj_deck_is_key_lock(d: i32) -> i32 = "dj_deck_is_key_lock"
+    fn dj_deck_wave_gen(d: i32) -> u64 = "dj_deck_wave_gen"
+    fn dj_deck_pos_sec(d: i32) -> f32 = "dj_deck_pos_sec"
+    fn dj_deck_dur_sec(d: i32) -> f32 = "dj_deck_dur_sec"
+    fn dj_deck_bpm(d: i32) -> f32 = "dj_deck_bpm"
+    fn dj_deck_first_beat_sec(d: i32) -> f32 = "dj_deck_first_beat_sec"
+    fn dj_deck_beat_phase(d: i32) -> f32 = "dj_deck_beat_phase"
+    fn dj_deck_loop_start_sec(d: i32) -> f32 = "dj_deck_loop_start_sec"
+    fn dj_deck_loop_end_sec(d: i32) -> f32 = "dj_deck_loop_end_sec"
+    fn dj_deck_camelot_num(d: i32) -> i32 = "dj_deck_camelot_num"
+    fn dj_deck_camelot_maj(d: i32) -> i32 = "dj_deck_camelot_maj"
+    fn dj_deck_pitch(d: i32) -> f32 = "dj_deck_pitch"
+    fn dj_deck_gain(d: i32) -> f32 = "dj_deck_gain"
+    fn dj_deck_filter(d: i32) -> f32 = "dj_deck_filter"
+    fn dj_deck_eq(d: i32, band: i32) -> f32 = "dj_deck_eq"
+    fn dj_deck_kill(d: i32, band: i32) -> i32 = "dj_deck_kill"
+    fn dj_deck_loop_active(d: i32) -> i32 = "dj_deck_loop_active"
+    fn dj_deck_loop_beats(d: i32) -> i32 = "dj_deck_loop_beats"
+    fn dj_deck_hot_cue_norm(d: i32, slot: i32) -> f32 = "dj_deck_hot_cue_norm"
+    fn dj_deck_vu(d: i32, ch: i32) -> f32 = "dj_deck_vu"
+    fn dj_master_vu(ch: i32) -> f32 = "dj_master_vu"
+    fn dj_is_recording() -> i32 = "dj_is_recording"
+    fn dj_rec_sec() -> f32 = "dj_rec_sec"
+    fn dj_xf_curve() -> i32 = "dj_xf_curve"
+
+    fn dj_last_rec_path(mut dst: [u8]) -> u64 = "dj_last_rec_path"
+    fn dj_env_shot_path(mut dst: [u8]) -> u64 = "dj_env_shot_path"
+    fn dj_clock_hhmm(mut dst: [u8]) -> u64 = "dj_clock_hhmm"
+    fn dj_deck_title(d: i32, mut dst: [u8]) -> u64 = "dj_deck_title"
+    fn dj_deck_artist(d: i32, mut dst: [u8]) -> u64 = "dj_deck_artist"
+    fn dj_deck_genre(d: i32, mut dst: [u8]) -> u64 = "dj_deck_genre"
+    fn dj_deck_path(d: i32, mut dst: [u8]) -> u64 = "dj_deck_path"
+    fn dj_deck_wave_bin(d: i32, bin: i32) -> u32 = "dj_deck_wave_bin"
+
+    fn dj_sb_pad_voices(pad: i32) -> i32 = "dj_sb_pad_voices"
+    fn dj_sb_total_voices() -> i32 = "dj_sb_total_voices"
+    fn dj_sb_pad_loading(pad: i32) -> i32 = "dj_sb_pad_loading"
+    fn dj_sb_pad_vol(pad: i32) -> f32 = "dj_sb_pad_vol"
+    fn dj_sb_pad_name(pad: i32, mut dst: [u8]) -> u64 = "dj_sb_pad_name"
+
+    fn dj_lib_count() -> i32 = "dj_lib_count"
+    fn dj_lib_gen() -> u64 = "dj_lib_gen"
+    fn dj_lib_scanning() -> i32 = "dj_lib_scanning"
+    fn dj_lib_source(idx: i32) -> i32 = "dj_lib_source"
+    fn dj_lib_bpm(idx: i32) -> f32 = "dj_lib_bpm"
+    fn dj_lib_dur(idx: i32) -> f32 = "dj_lib_dur"
+    fn dj_lib_cam_num(idx: i32) -> i32 = "dj_lib_cam_num"
+    fn dj_lib_cam_maj(idx: i32) -> i32 = "dj_lib_cam_maj"
+    fn dj_lib_title(idx: i32, mut dst: [u8]) -> u64 = "dj_lib_title"
+    fn dj_lib_artist(idx: i32, mut dst: [u8]) -> u64 = "dj_lib_artist"
+    fn dj_lib_genre(idx: i32, mut dst: [u8]) -> u64 = "dj_lib_genre"
+    fn dj_lib_path(idx: i32, mut dst: [u8]) -> u64 = "dj_lib_path"
+
+    fn dj_yt_count() -> i32 = "dj_yt_count"
+    fn dj_yt_searching() -> i32 = "dj_yt_searching"
+    fn dj_yt_dur(idx: i32) -> f32 = "dj_yt_dur"
+    fn dj_yt_title(idx: i32, mut dst: [u8]) -> u64 = "dj_yt_title"
+    fn dj_yt_channel(idx: i32, mut dst: [u8]) -> u64 = "dj_yt_channel"
+    fn dj_yt_url(idx: i32, mut dst: [u8]) -> u64 = "dj_yt_url"
+    fn dj_yt_id(idx: i32, mut dst: [u8]) -> u64 = "dj_yt_id"
+    fn dj_yt_status(mut dst: [u8]) -> u64 = "dj_yt_status"
+
+    fn dj_mi_count() -> i32 = "dj_mi_count"
+    fn dj_mi_searching() -> i32 = "dj_mi_searching"
+    fn dj_mi_name(idx: i32, mut dst: [u8]) -> u64 = "dj_mi_name"
+    fn dj_mi_status(mut dst: [u8]) -> u64 = "dj_mi_status"
+
+    fn dj_ota_check(silent: i32) = "dj_ota_check"
+    fn dj_ota_install() = "dj_ota_install"
+    fn dj_ota_state() -> i32 = "dj_ota_state"
+    fn dj_app_version(mut dst: [u8]) -> u64 = "dj_app_version"
+    fn dj_ota_latest_ver(mut dst: [u8]) -> u64 = "dj_ota_latest_ver"
+    fn dj_ota_status(mut dst: [u8]) -> u64 = "dj_ota_status"
+}
+
+pub fn c_str_buf_256(fill: (mut [u8]) -> u64) -> str {
+    let buf: [u8; 256] = [0u8; 256]
+    let n = fill(mut buf)
+    let clamped = if n > 256 { 256 } else { n }
+    std.text.from_utf8_lossy(buf[0..clamped])
+}
+
+pub fn c_str_buf_512(fill: (mut [u8]) -> u64) -> str {
+    let buf: [u8; 512] = [0u8; 512]
+    let n = fill(mut buf)
+    let clamped = if n > 512 { 512 } else { n }
+    std.text.from_utf8_lossy(buf[0..clamped])
+}
+
+pub fn engine_load_file(deck: i32, path: str, title: str, artist: str, genre: str) needs { DjNative } {
+    provide { std.mem.Arena } {
+        try {
+            let cp = std.ffi.CStr.from_str(path)?
+            let ct = std.ffi.CStr.from_str(title)?
+            let ca = std.ffi.CStr.from_str(artist)?
+            let cg = std.ffi.CStr.from_str(genre)?
+            DjNative.dj_deck_load_file(deck, cp, ct, ca, cg)
+        } catch {
+            std.Malformed { .. } => ()
+        }
+    }
+}
+
+pub fn engine_load_youtube(deck: i32, url: str, yt_id: str, title: str, channel: str) needs { DjNative } {
+    provide { std.mem.Arena } {
+        try {
+            let cu = std.ffi.CStr.from_str(url)?
+            let ci = std.ffi.CStr.from_str(yt_id)?
+            let ct = std.ffi.CStr.from_str(title)?
+            let cc = std.ffi.CStr.from_str(channel)?
+            DjNative.dj_deck_load_youtube(deck, cu, ci, ct, cc)
+        } catch {
+            std.Malformed { .. } => ()
+        }
+    }
+}
+
+pub fn engine_yt_search(query: str) needs { DjNative } {
+    provide { std.mem.Arena } {
+        try {
+            let cq = std.ffi.CStr.from_str(query)?
+            DjNative.dj_yt_search(cq)
+        } catch {
+            std.Malformed { .. } => ()
+        }
+    }
+}
+
+pub fn engine_mi_search(query: str) needs { DjNative } {
+    provide { std.mem.Arena } {
+        try {
+            let cq = std.ffi.CStr.from_str(query)?
+            DjNative.dj_mi_search(cq)
+        } catch {
+            std.Malformed { .. } => ()
+        }
+    }
+}
+
+pub fn engine_add_local_file(path: str) needs { DjNative } {
+    provide { std.mem.Arena } {
+        try {
+            let cp = std.ffi.CStr.from_str(path)?
+            DjNative.dj_lib_add_local_file(cp)
+        } catch {
+            std.Malformed { .. } => ()
+        }
+    }
+}

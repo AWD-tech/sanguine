@@ -1,0 +1,1618 @@
+namespace blood_dj
+
+pub const SUGGEST_STRONG_THRESHOLD: i32 = 58
+
+@derive(Copy, Eq)
+pub enum BrowseTab {
+    All
+    Softtseek
+    Local
+    YouTube
+    Suggestions
+    Soundboard
+}
+
+@derive(Copy, Eq)
+pub enum ViewMode {
+    Scope
+    Timeline
+    Soundboard
+}
+
+pub struct DragTrack {
+    pub is_youtube: bool
+    pub index: i32
+    pub title: str
+    pub x: f32
+    pub y: f32
+    pub target_deck: i32 // -1 = none, 0 = Deck 1, 1 = Deck 2
+}
+
+pub struct DeckUi {
+    pub playing: bool = false
+    pub loading: bool = false
+    pub has_track: bool = false
+    pub quantize_snap: bool = true
+    pub synced: bool = false
+    pub key_lock: bool = true
+    pub wave_gen: u64 = 0
+    pub pos_sec: f32 = 0.0
+    pub dur_sec: f32 = 0.0
+    pub bpm: f32 = 0.0
+    pub first_beat_sec: f32 = 0.0
+    pub beat_phase: f32 = 0.0
+    pub loop_start_sec: f32 = 0.0
+    pub loop_end_sec: f32 = 0.0
+    pub cam_num: i32 = 0
+    pub cam_maj: i32 = 0
+    pub pitch: f32 = 0.0
+    pub pitch_range: f32 = 0.16 // 0.08, 0.16, 0.50
+    pub gain: f32 = 1.0
+    pub filter: f32 = 0.0       // -1.0 (LPF) .. 0.0 (OFF) .. +1.0 (HPF)
+    pub eq_low: f32 = 1.0
+    pub eq_mid: f32 = 1.0
+    pub eq_high: f32 = 1.0
+    pub kill_low: bool = false
+    pub kill_mid: bool = false
+    pub kill_high: bool = false
+    pub loop_active: bool = false
+    pub loop_beats: i32 = 4
+    pub hot_cues: [f32; 8] = [-1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0]
+    pub cue_flash_ticks: [u8; 8] = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    pub vu_l: f32 = 0.0
+    pub vu_r: f32 = 0.0
+    pub vu_peak_l: f32 = 0.0
+    pub vu_peak_r: f32 = 0.0
+    pub vu_peak_hold_l: u16 = 0u16
+    pub vu_peak_hold_r: u16 = 0u16
+    pub title: str = "Drag a track here or double-click below"
+    pub artist: str = ""
+    pub genre: str = ""
+    pub path: str = ""
+}
+
+pub struct PadUi {
+    pub index: i32
+    pub name: str
+    pub volume: f32
+    pub active_voices: i32
+    pub loading: bool
+    pub press_ticks: u8 = 0
+}
+
+pub struct YtTrack {
+    pub index: i32
+    pub id: str
+    pub title: str
+    pub channel: str
+    pub url: str
+    pub dur_sec: f32
+}
+
+pub struct MiSound {
+    pub index: i32
+    pub name: str
+}
+
+pub enum Msg {
+    Tick
+    WindowResized { w: f32, h: f32 }
+    SelectTab { tab: BrowseTab }
+    SelectViewMode { mode: ViewMode }
+    SetGenreFilter { genre: str }
+    SetHarmonicFilter { deck: i32 } // -1=off, 0=Deck 1, 1=Deck 2
+    SortTracks { col: i32 }
+    ResetSort
+    ToggleShortcuts
+    ToggleQuickSoundboard
+    ToggleDeckLock
+    ToggleEditGrid { deck: i32 }
+    ClearSearch
+    SubmitActiveSearch
+    BlurSearch
+    FocusLibSearch
+    RevealLastRec
+    CheckOtaUpdate
+    InstallOtaUpdate
+
+    // Deck Transport, Scrubbing, Transients & Grid
+    TogglePlay { deck: i32 }
+    Cue { deck: i32 }
+    HotCue { deck: i32, slot: i32, clear: bool }
+    ScrubBegin { deck: i32 }
+    ScrubOffset { deck: i32, delta_sec: f32 }
+    ScrubToNorm { deck: i32, norm: f32 }
+    ScrubEnd { deck: i32 }
+    JogDragStart { deck: i32, angle: f32, is_rim: bool, inside: bool, in_spindle: bool }
+    JogDragMove { deck: i32, angle: f32, dist: f32 }
+    JogDragEnd { deck: i32 }
+    JumpTransient { deck: i32, dir: i32 }
+    ToggleSnap { deck: i32 }
+    SeekNorm { deck: i32, norm: f32 }
+    SeekDelta { deck: i32, sec: f32 }
+    BeatJump { deck: i32, beats: i32 }
+    CycleBeatJump { deck: i32 }
+    Nudge { deck: i32, amount: f32 }
+    SetPitch { deck: i32, val: f32 }
+    PitchDragStart { deck: i32, y: f32, rect_y: f32, rect_h: f32, rel: bool }
+    PitchDragMove { deck: i32, y: f32, rect_y: f32, rect_h: f32 }
+    StepPitch { deck: i32, delta: f32 }
+    ResetPitch { deck: i32 }
+    CyclePitchRange { deck: i32 }
+    ToggleKeyLock { deck: i32 }
+    SyncDeck { deck: i32 }
+    UnsyncDeck { deck: i32 }
+    SetFirstBeat { deck: i32 }
+    ShiftGrid { deck: i32, delta_ms: f32 }
+    ScaleBpm { deck: i32, factor: f32 }
+    ToggleLoop { deck: i32 }
+    ActivateLoopBeats { deck: i32, beats: i32 }
+    StepLoopBeats { deck: i32, dir: i32 }
+    SetGain { deck: i32, val: f32 }
+    StepGain { deck: i32, delta: f32 }
+
+    // 1:1 Cumulative Drag EQ & Bipolar Filter Knobs
+    EqDragStart { deck: i32, band: i32 }
+    EqDragMove { deck: i32, band: i32, dy: f32, fine: bool }
+    StepEq { deck: i32, band: i32, delta: f32 }
+    ResetEq { deck: i32, band: i32 }
+    ToggleKill { deck: i32, band: i32 }
+
+    FilterDragStart { deck: i32 }
+    FilterDragMove { deck: i32, dy: f32 }
+    StepFilter { deck: i32, delta: f32 }
+    ResetFilter { deck: i32 }
+
+    SetCrossfader { val: f32 }
+    StepCrossfader { delta: f32 }
+    ResetCrossfader
+    CycleXfCurve
+    SetMasterVol { val: f32 }
+    StepMasterVol { delta: f32 }
+    ResetMasterVol
+    ToggleRecord
+    SetWaveZoom { val: f32 }
+    ZoomWave { dir: i32 }
+
+    // Track Selection, Keyboard Nav, Double-Click & Drag-and-Drop
+    SelectRow { row_id: i32 }
+    StepSelectedRow { dir: i32 }
+    LoadSelectedToDeck { deck: i32, force: bool }
+    DoubleClickLibTrack { lib_idx: i32, force: bool }
+    DoubleClickYtTrack { yt_idx: i32, force: bool }
+    TrackDragStart { is_youtube: bool, index: i32, title: str, x: f32, y: f32 }
+    TrackDragMove { x: f32, y: f32 }
+    TrackDragEnd { x: f32, y: f32, force: bool }
+    TrackDragCancel
+
+    // Library & Sources
+    LoadLibTrack { deck: i32, lib_idx: i32, force: bool }
+    LoadYtTrack { deck: i32, yt_idx: i32, force: bool }
+    SearchFieldChange { change: ui.FieldChange }
+    YtFieldChange { change: ui.FieldChange }
+    RunYtSearch
+    MiFieldChange { change: ui.FieldChange }
+    RunMiSearch
+    RescanLibrary
+    ImportLocalFiles
+    OpenSofttseek
+    SetSuggestDeck { deck: i32 }
+
+    // Soundboard (POLY & MONO modes)
+    SetSbPoly { poly: bool }
+    TriggerPad { pad: i32 }
+    StopPad { pad: i32 }
+    SetPadVol { pad: i32, val: f32 }
+    StepPadVol { pad: i32, delta: f32 }
+    ResetPadVol { pad: i32 }
+    TogglePadMute { pad: i32 }
+    SetSbMasterVol { val: f32 }
+    StepSbMasterVol { delta: f32 }
+    ResetSbMasterVol
+    StopAllPads
+    SelectAssignPad { pad: i32 }
+    AssignMiToPad { mi_idx: i32 }
+    PreviewMi { mi_idx: i32 }
+}
+
+pub struct AppState {
+    pub icons: IconAtlas = IconAtlas {}
+    pub icons_loaded: bool = false
+    pub win_w: f32 = 1440.0
+    pub win_h: f32 = 900.0
+    pub text_input_focused: bool = false
+
+    // 2x Retina GPU Waveform Textures (pixel-exact C RGBA rasterizer!)
+    pub wf_bufs_ready: bool = false
+    pub wf_scroll_buf: Vec<u8> = []
+    pub wf_ov_buf: Vec<u8> = []
+    pub wf_scroll_a: ui.ImageId = ui.ImageId.none()
+    pub wf_scroll_b: ui.ImageId = ui.ImageId.none()
+    pub wf_ov_a: ui.ImageId = ui.ImageId.none()
+    pub wf_ov_b: ui.ImageId = ui.ImageId.none()
+    pub wf_sig_a: str = ""
+    pub wf_sig_b: str = ""
+    pub wf_ov_sig_a: str = ""
+    pub wf_ov_sig_b: str = ""
+
+    pub view_mode: ViewMode = ViewMode.Scope
+    pub show_shortcuts: bool = false
+    pub show_quick_sb: bool = true
+    pub lock_playing_deck: bool = true
+    pub edit_grid_a: bool = false
+    pub edit_grid_b: bool = false
+    pub genre_filter: str = ""
+    pub harmonic_filter_deck: i32 = -1
+    pub sort_col: i32 = 0 // 0=crate order, 1=title, 2=artist, 3=bpm, 4=key, 5=genre/match, 6=time
+    pub sort_asc: bool = true
+    pub selected_row: i32 = -1
+    pub dragging: Option<DragTrack> = Option.None
+
+    // Precision Drag Anchors
+    pub eq_drag_start_val: f32 = 1.0
+    pub filter_drag_start: f32 = 0.0
+    pub pitch_drag_start_val: f32 = 0.0
+    pub pitch_drag_start_y: f32 = 0.0
+    pub pitch_drag_rel: bool = false
+    pub jog_active_a: bool = false
+    pub jog_in_spindle_a: bool = false
+    pub jog_prev_angle_a: f32 = 0.0
+    pub jog_accum_rad_a: f32 = 0.0
+    pub jog_rim_mode_a: bool = false
+    pub jog_active_b: bool = false
+    pub jog_in_spindle_b: bool = false
+    pub jog_prev_angle_b: f32 = 0.0
+    pub jog_accum_rad_b: f32 = 0.0
+    pub jog_rim_mode_b: bool = false
+    pub beatjump_beats_a: i32 = 4
+    pub beatjump_beats_b: i32 = 4
+
+    pub deck_a: DeckUi = DeckUi {}
+    pub deck_b: DeckUi = DeckUi {}
+    pub crossfader: f32 = 0.0
+    pub xf_curve: i32 = 0 // 0=SMOOTH, 1=CUT, 2=DIP
+    pub master_vol: f32 = 0.90
+    pub master_vu_l: f32 = 0.0
+    pub master_vu_r: f32 = 0.0
+    pub master_vu_peak_l: f32 = 0.0
+    pub master_vu_peak_r: f32 = 0.0
+    pub master_peak_hold_l: u16 = 0u16
+    pub master_peak_hold_r: u16 = 0u16
+    pub recording: bool = false
+    pub rec_sec: f32 = 0.0
+    pub last_rec_saved: bool = false
+    pub clock_str: str = ""
+    pub wave_zoom: f32 = 1.6
+
+    pub active_tab: BrowseTab = BrowseTab.Softtseek
+    pub suggest_ref_deck: i32 = 0
+    pub suggest_manual_ref: bool = false
+    pub search_field: ui.TextField = ui.TextField {}
+    pub yt_field: ui.TextField = ui.TextField {}
+    pub mi_field: ui.TextField = ui.TextField {}
+
+    pub tracks: Vec<TrackInfo> = []
+    pub played_paths: Vec<str> = []
+    pub suggestions: Vec<MixSuggestion> = []
+    pub lib_scanning: bool = true
+    pub last_lib_gen: u64 = 0
+    pub last_sugg_sig: str = ""
+
+    pub yt_results: Vec<YtTrack> = []
+    pub yt_searching: bool = false
+    pub yt_status: str = "Search YouTube or paste a YouTube URL (Enter to search)"
+    pub last_yt_count: i32 = -1
+
+    pub mi_results: Vec<MiSound> = []
+    pub mi_searching: bool = false
+    pub mi_status: str = "MyInstants ready"
+    pub last_mi_count: i32 = -1
+    pub mi_preview_idx: i32 = -1
+    pub mi_preview_ticks: u16 = 0u16
+
+    pub pads: Vec<PadUi> = []
+    pub pad_muted: [bool; 8] = [false, false, false, false, false, false, false, false]
+    pub pad_pre_mute_vol: [f32; 8] = [0.90, 0.90, 0.90, 0.90, 0.90, 0.90, 0.90, 0.90]
+    pub sb_polyphonic: bool = true
+    pub sb_master_vol: f32 = 0.90
+    pub sb_total_voices: i32 = 0
+    pub selected_assign_pad: i32 = 0
+    pub status_banner: str = "Sanguine ready · SoFTTSeek auto-sync active · Drag tracks to Deck 1 / Deck 2"
+    pub tick_count: u64 = 0
+    pub auto_loaded_initial: bool = false
+    pub shot_taken: bool = false
+
+    // OTA Beta Auto-Updater State
+    pub app_version: str = "0.2.0"
+    pub ota_state: i32 = 0
+    pub ota_latest_ver: str = ""
+    pub ota_status: str = ""
+    pub ota_auto_checked: bool = false
+}
+
+pub fn init_state() -> AppState {
+    let s = AppState {}
+    s.yt_field.set("afrobeats mix instrumental")
+    s.mi_field.set("funk flex bomb")
+    let pads: Vec<PadUi> = []
+    for i in 0..8 {
+        pads.push(PadUi {
+            index: i.to_i32(),
+            name: "Pad ${i + 1}",
+            volume: 0.90,
+            active_voices: 0,
+            loading: false,
+            press_ticks: 0u8,
+        })
+    }
+    s.pads = pads
+    s
+}
+
+pub fn str_to_lower_ascii(src: str) -> str {
+    let bs = std.bytes.of_str(src)
+    let out: Vec<u8> = Vec.with_capacity(bs.len())
+    for i in 0..bs.len() {
+        let b = bs[i]
+        if b >= 65u8 && b <= 90u8 {
+            out.push(b + 32u8)
+        } else {
+            out.push(b)
+        }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+pub fn str_contains_ci(haystack: str, needle: str) -> bool {
+    if needle.is_empty() { return true }
+    str_to_lower_ascii(haystack).contains(str_to_lower_ascii(needle))
+}
+
+pub fn genre_matches_crate(track_genre: str, crate_key: str) -> bool {
+    if crate_key.is_empty() { return true }
+    if crate_key == "Afrobeats" {
+        return str_contains_ci(track_genre, "afro") || str_contains_ci(track_genre, "amapiano")
+    }
+    if crate_key == "Hip-Hop" {
+        return str_contains_ci(track_genre, "hip") || str_contains_ci(track_genre, "rap") || str_contains_ci(track_genre, "trap")
+    }
+    if crate_key == "UK Garage" {
+        return str_contains_ci(track_genre, "garage") || str_contains_ci(track_genre, "dnb") || str_contains_ci(track_genre, "drum")
+    }
+    if crate_key == "R&B" {
+        return str_contains_ci(track_genre, "r&b") || str_contains_ci(track_genre, "rnb") || str_contains_ci(track_genre, "soul")
+    }
+    if crate_key == "House" {
+        return str_contains_ci(track_genre, "house") || str_contains_ci(track_genre, "club") || str_contains_ci(track_genre, "electronic") || str_contains_ci(track_genre, "edm") || str_contains_ci(track_genre, "techno")
+    }
+    str_contains_ci(track_genre, crate_key)
+}
+
+pub fn is_bpm_compatible(ref_bpm: f32, cand_bpm: f32) -> bool {
+    if ref_bpm <= 40.0 || cand_bpm <= 40.0 { return true }
+    let d1 = (cand_bpm - ref_bpm).abs() / ref_bpm
+    let d2 = (cand_bpm * 2.0 - ref_bpm).abs() / ref_bpm
+    let d3 = (cand_bpm * 0.5 - ref_bpm).abs() / ref_bpm
+    d1 <= 0.12 || d2 <= 0.08 || d3 <= 0.08
+}
+
+pub fn is_key_harmonic(ref_num: i32, ref_maj: i32, cand_num: i32, cand_maj: i32) -> bool {
+    if ref_num <= 0 || cand_num <= 0 { return false }
+    if ref_num == cand_num { return true }
+    if ref_maj == cand_maj {
+        let diff = (cand_num - ref_num + 12) % 12
+        if diff == 1 || diff == 11 { return true }
+    }
+    false
+}
+
+pub fn strong_suggestion_count(s: AppState) -> u64 {
+    let n: u64 = 0
+    for i in 0..s.suggestions.len() {
+        if s.suggestions[i].score >= SUGGEST_STRONG_THRESHOLD { n += 1 }
+    }
+    n
+}
+
+// Shared visible-row list so ↑ / ↓ keyboard navigation strictly follows current filter/tab/sort!
+pub fn visible_track_indices(s: AppState) -> Vec<i32> {
+    let out: Vec<i32> = []
+    let q = s.search_field.value.trim()
+    if s.active_tab == BrowseTab.Suggestions {
+        for i in 0..s.suggestions.len() {
+            let sg = s.suggestions[i]
+            for ti in 0..s.tracks.len() {
+                if s.tracks[ti].index == sg.track_index {
+                    let t = s.tracks[ti]
+                    let key_s = camelot_label(t.cam_num, t.cam_maj)
+                    if !q.is_empty() && !str_contains_ci(t.title, q) && !str_contains_ci(t.artist, q) && !str_contains_ci(t.genre, q) && !str_contains_ci(key_s, q) {
+                        continue
+                    }
+                    out.push(t.index)
+                }
+            }
+        }
+        return out
+    }
+    let filter_source: i32 = if s.active_tab == BrowseTab.Softtseek { 0 } else if s.active_tab == BrowseTab.Local { 1 } else { -1 }
+    let ref_d = if s.harmonic_filter_deck == 0 { s.deck_a }
+                else if s.harmonic_filter_deck == 1 { s.deck_b }
+                else if s.suggest_ref_deck == 0 { s.deck_a } else { s.deck_b }
+    let ref_eff_bpm = ref_d.bpm * (1.0 + ref_d.pitch)
+    for i in 0..s.tracks.len() {
+        let t = s.tracks[i]
+        if filter_source >= 0 && s.genre_filter.is_empty() && t.source != filter_source { continue }
+        if !s.genre_filter.is_empty() && !genre_matches_crate(t.genre, s.genre_filter) { continue }
+        let key_s = camelot_label(t.cam_num, t.cam_maj)
+        if !q.is_empty() && !str_contains_ci(t.title, q) && !str_contains_ci(t.artist, q) && !str_contains_ci(t.genre, q) && !str_contains_ci(key_s, q) {
+            continue
+        }
+        let is_self = ref_d.has_track && !ref_d.path.is_empty() && ref_d.path == t.path
+        let harm = ref_d.has_track && !is_self && is_key_harmonic(ref_d.cam_num, ref_d.cam_maj, t.cam_num, t.cam_maj) && is_bpm_compatible(ref_eff_bpm, t.bpm)
+        if s.harmonic_filter_deck >= 0 && !harm { continue }
+        out.push(t.index)
+    }
+    out
+}
+
+pub fn hit_test_deck_drop(x: f32, y: f32, win_w: f32, show_shortcuts: bool, timeline: bool) -> i32 {
+    let top_off = if show_shortcuts { 30.0 } else { 0.0 }
+    let hdr_end = 38.0 + top_off + 86.0
+    let bay_h = if timeline { 274.0 } else { 224.0 }
+    let bay_mid = hdr_end + bay_h * 0.5
+    let bay_end = hdr_end + bay_h
+    let mx_end = bay_end + 110.0
+    if y > mx_end { return -1 }
+    if y < hdr_end {
+        return if x < win_w * 0.5 { 0 } else { 1 }
+    }
+    if x < 292.0 { return 0 }
+    if x > win_w - 292.0 { return 1 }
+    if y < bay_mid { return 0 }
+    if y < bay_end { return 1 }
+    if x < win_w * 0.5 { 0 } else { 1 }
+}
+
+priv fn step_vu_peak(cur: f32, peak: f32, hold: u16) -> (f32, u16) {
+    if cur >= peak {
+        (cur, 52u16)
+    } else if hold > 0u16 {
+        (peak, hold - 1u16)
+    } else {
+        let dec = peak - 0.015
+        (if dec < 0.0 { 0.0 } else { dec }, 0u16)
+    }
+}
+
+priv fn poll_deck(d: i32, mut ui_d: DeckUi, slow: bool) needs { DjNative } {
+    ui_d.playing = DjNative.dj_deck_is_playing(d) != 0
+    ui_d.loading = DjNative.dj_deck_is_loading(d) != 0
+    ui_d.has_track = DjNative.dj_deck_has_track(d) != 0
+    ui_d.quantize_snap = DjNative.dj_deck_is_snap(d) != 0
+    ui_d.synced = DjNative.dj_deck_is_synced(d) != 0
+    ui_d.key_lock = DjNative.dj_deck_is_key_lock(d) != 0
+    ui_d.wave_gen = DjNative.dj_deck_wave_gen(d)
+    ui_d.pos_sec = DjNative.dj_deck_pos_sec(d)
+    ui_d.dur_sec = DjNative.dj_deck_dur_sec(d)
+    ui_d.bpm = DjNative.dj_deck_bpm(d)
+    ui_d.first_beat_sec = DjNative.dj_deck_first_beat_sec(d)
+    ui_d.beat_phase = DjNative.dj_deck_beat_phase(d)
+    ui_d.loop_start_sec = DjNative.dj_deck_loop_start_sec(d)
+    ui_d.loop_end_sec = DjNative.dj_deck_loop_end_sec(d)
+    ui_d.cam_num = DjNative.dj_deck_camelot_num(d)
+    ui_d.cam_maj = DjNative.dj_deck_camelot_maj(d)
+    ui_d.pitch = DjNative.dj_deck_pitch(d)
+    ui_d.gain = DjNative.dj_deck_gain(d)
+    ui_d.filter = DjNative.dj_deck_filter(d)
+    ui_d.eq_low = DjNative.dj_deck_eq(d, 0)
+    ui_d.eq_mid = DjNative.dj_deck_eq(d, 1)
+    ui_d.eq_high = DjNative.dj_deck_eq(d, 2)
+    ui_d.kill_low = DjNative.dj_deck_kill(d, 0) != 0
+    ui_d.kill_mid = DjNative.dj_deck_kill(d, 1) != 0
+    ui_d.kill_high = DjNative.dj_deck_kill(d, 2) != 0
+    ui_d.loop_active = DjNative.dj_deck_loop_active(d) != 0
+    ui_d.loop_beats = DjNative.dj_deck_loop_beats(d)
+    ui_d.hot_cues = [
+        DjNative.dj_deck_hot_cue_norm(d, 0),
+        DjNative.dj_deck_hot_cue_norm(d, 1),
+        DjNative.dj_deck_hot_cue_norm(d, 2),
+        DjNative.dj_deck_hot_cue_norm(d, 3),
+        DjNative.dj_deck_hot_cue_norm(d, 4),
+        DjNative.dj_deck_hot_cue_norm(d, 5),
+        DjNative.dj_deck_hot_cue_norm(d, 6),
+        DjNative.dj_deck_hot_cue_norm(d, 7),
+    ]
+    for ci in 0..8 {
+        if ui_d.cue_flash_ticks[ci] > 0u8 {
+            ui_d.cue_flash_ticks[ci] = ui_d.cue_flash_ticks[ci] - 1u8
+        }
+    }
+    ui_d.vu_l = DjNative.dj_deck_vu(d, 0)
+    ui_d.vu_r = DjNative.dj_deck_vu(d, 1)
+    let (pl, hl) = step_vu_peak(ui_d.vu_l, ui_d.vu_peak_l, ui_d.vu_peak_hold_l)
+    let (pr, hr) = step_vu_peak(ui_d.vu_r, ui_d.vu_peak_r, ui_d.vu_peak_hold_r)
+    ui_d.vu_peak_l = pl
+    ui_d.vu_peak_hold_l = hl
+    ui_d.vu_peak_r = pr
+    ui_d.vu_peak_hold_r = hr
+
+    if slow || ui_d.title.is_empty() || ui_d.loading {
+        let t = c_str_buf_256 { mut buf => DjNative.dj_deck_title(d, mut buf) }
+        ui_d.title = if t.is_empty() { "Drag a track here or double-click below" } else { t }
+        ui_d.artist = c_str_buf_256 { mut buf => DjNative.dj_deck_artist(d, mut buf) }
+        ui_d.genre = c_str_buf_256 { mut buf => DjNative.dj_deck_genre(d, mut buf) }
+        ui_d.path = c_str_buf_512 { mut buf => DjNative.dj_deck_path(d, mut buf) }
+    }
+}
+
+priv fn rebuild_suggestions_if_needed(mut s: AppState) {
+    if !s.suggest_manual_ref {
+        if s.deck_a.playing && !s.deck_b.playing {
+            s.suggest_ref_deck = 0
+        } else if s.deck_b.playing && !s.deck_a.playing {
+            s.suggest_ref_deck = 1
+        } else if s.deck_a.playing && s.deck_b.playing {
+            s.suggest_ref_deck = if s.crossfader > 0.25 { 1 } else { 0 }
+        }
+    }
+    let ref_d = if s.suggest_ref_deck == 0 { s.deck_a } else { s.deck_b }
+    let eff_bpm = ref_d.bpm * (1.0 + ref_d.pitch)
+    let ref_bpm = if ref_d.has_track && eff_bpm > 40.0 { eff_bpm } else { 104.0 }
+    let ref_num = if ref_d.has_track && ref_d.cam_num > 0 { ref_d.cam_num } else { 10 }
+    let ref_maj = if ref_d.has_track { ref_d.cam_maj } else { 0 }
+    let ref_genre = if ref_d.has_track && !ref_d.genre.is_empty() { ref_d.genre } else { "Afrobeats" }
+    let ref_title = if ref_d.has_track { ref_d.title } else { "" }
+    let sig = "${s.suggest_ref_deck}|${s.tracks.len()}|${ref_title}|${ref_num}|${ref_maj}|${(ref_bpm * 2.0).to_i32()}"
+    if sig != s.last_sugg_sig {
+        s.last_sugg_sig = sig
+        s.suggestions = build_suggestions(ref_bpm, ref_num, ref_maj, ref_genre, ref_title, s.tracks.view_of())
+    }
+}
+
+priv fn apply_track_sort(mut s: AppState) {
+    if s.sort_col == 0 {
+        s.tracks.sort_by { a, b =>
+            if a.index < b.index { Ordering.Less } else if a.index > b.index { Ordering.Greater } else { Ordering.Equal }
+        }
+        return
+    }
+    let col = s.sort_col
+    let asc = s.sort_asc
+    s.tracks.sort_by { a, b =>
+        let ord = if col == 1 {
+            let la = str_to_lower_ascii(a.title)
+            let lb = str_to_lower_ascii(b.title)
+            if la < lb { Ordering.Less } else if la > lb { Ordering.Greater } else { Ordering.Equal }
+        } else if col == 2 {
+            let la = str_to_lower_ascii(a.artist)
+            let lb = str_to_lower_ascii(b.artist)
+            if la < lb { Ordering.Less } else if la > lb { Ordering.Greater } else { Ordering.Equal }
+        } else if col == 3 {
+            if a.bpm < b.bpm { Ordering.Less } else if a.bpm > b.bpm { Ordering.Greater } else { Ordering.Equal }
+        } else if col == 4 {
+            let ka = a.cam_num * 2 + a.cam_maj
+            let kb = b.cam_num * 2 + b.cam_maj
+            if ka < kb { Ordering.Less } else if ka > kb { Ordering.Greater } else { Ordering.Equal }
+        } else if col == 6 {
+            if a.duration_sec < b.duration_sec { Ordering.Less } else if a.duration_sec > b.duration_sec { Ordering.Greater } else { Ordering.Equal }
+        } else {
+            let la = str_to_lower_ascii(a.genre)
+            let lb = str_to_lower_ascii(b.genre)
+            if la < lb { Ordering.Less } else if la > lb { Ordering.Greater } else { Ordering.Equal }
+        }
+        if asc {
+            ord
+        } else {
+            match ord {
+                Ordering.Less => Ordering.Greater
+                Ordering.Greater => Ordering.Less
+                Ordering.Equal => Ordering.Equal
+            }
+        }
+    }
+}
+
+priv fn apply_suggestions_sort(mut s: AppState) {
+    let col = s.sort_col
+    let asc = s.sort_asc
+    if col == 0 || col == 5 {
+        s.suggestions.sort_by { a, b =>
+            let ord = if a.score > b.score { Ordering.Less } else if a.score < b.score { Ordering.Greater } else { Ordering.Equal }
+            if col == 5 && asc {
+                match ord { Ordering.Less => Ordering.Greater, Ordering.Greater => Ordering.Less, Ordering.Equal => Ordering.Equal }
+            } else { ord }
+        }
+        return
+    }
+    // Sort by track attribute using index lookup on s.tracks (zero cloning)
+    let tracks_copy = s.tracks.clone()
+    s.suggestions.sort_by { a, b =>
+        let ia: i64 = -1
+        let ib: i64 = -1
+        for i in 0..tracks_copy.len() {
+            if tracks_copy[i].index == a.track_index { ia = i.to_i64() }
+            if tracks_copy[i].index == b.track_index { ib = i.to_i64() }
+        }
+        if ia < 0 || ib < 0 { return Ordering.Equal }
+        let ta = tracks_copy[ia.to_u64()]
+        let tb = tracks_copy[ib.to_u64()]
+        let ord = if col == 1 {
+            let la = str_to_lower_ascii(ta.title)
+            let lb = str_to_lower_ascii(tb.title)
+            if la < lb { Ordering.Less } else if la > lb { Ordering.Greater } else { Ordering.Equal }
+        } else if col == 2 {
+            let la = str_to_lower_ascii(ta.artist)
+            let lb = str_to_lower_ascii(tb.artist)
+            if la < lb { Ordering.Less } else if la > lb { Ordering.Greater } else { Ordering.Equal }
+        } else if col == 3 {
+            if ta.bpm < tb.bpm { Ordering.Less } else if ta.bpm > tb.bpm { Ordering.Greater } else { Ordering.Equal }
+        } else if col == 4 {
+            let ka = ta.cam_num * 2 + ta.cam_maj
+            let kb = tb.cam_num * 2 + tb.cam_maj
+            if ka < kb { Ordering.Less } else if ka > kb { Ordering.Greater } else { Ordering.Equal }
+        } else {
+            if ta.duration_sec < tb.duration_sec { Ordering.Less } else if ta.duration_sec > tb.duration_sec { Ordering.Greater } else { Ordering.Equal }
+        }
+        if asc { ord } else {
+            match ord { Ordering.Less => Ordering.Greater, Ordering.Greater => Ordering.Less, Ordering.Equal => Ordering.Equal }
+        }
+    }
+}
+
+pub fn poll_engine(mut s: AppState) needs { DjNative } {
+    s.tick_count += 1
+    let slow_poll = (s.tick_count % 20) == 1
+    let prev_gen_a = s.deck_a.wave_gen
+    let prev_gen_b = s.deck_b.wave_gen
+    let prev_has_a = s.deck_a.has_track
+    let prev_has_b = s.deck_b.has_track
+
+    poll_deck(0, mut s.deck_a, slow_poll)
+    poll_deck(1, mut s.deck_b, slow_poll)
+
+    s.master_vu_l = DjNative.dj_master_vu(0)
+    s.master_vu_r = DjNative.dj_master_vu(1)
+    let (mpl, mhl) = step_vu_peak(s.master_vu_l, s.master_vu_peak_l, s.master_peak_hold_l)
+    let (mpr, mhr) = step_vu_peak(s.master_vu_r, s.master_vu_peak_r, s.master_peak_hold_r)
+    s.master_vu_peak_l = mpl
+    s.master_peak_hold_l = mhl
+    s.master_vu_peak_r = mpr
+    s.master_peak_hold_r = mhr
+
+    s.recording = DjNative.dj_is_recording() != 0
+    s.rec_sec = DjNative.dj_rec_sec()
+    s.xf_curve = DjNative.dj_xf_curve()
+    s.sb_polyphonic = DjNative.dj_sb_is_poly() != 0
+    if s.mi_preview_ticks > 0u16 {
+        s.mi_preview_ticks = s.mi_preview_ticks - 1u16
+        if s.mi_preview_ticks == 0u16 { s.mi_preview_idx = -1 }
+    }
+
+    s.sb_total_voices = DjNative.dj_sb_total_voices()
+    for i in 0..s.pads.len() {
+        let pi = i.to_i32()
+        s.pads[i].active_voices = DjNative.dj_sb_pad_voices(pi)
+        s.pads[i].loading = DjNative.dj_sb_pad_loading(pi) != 0
+        if s.pads[i].press_ticks > 0u8 {
+            s.pads[i].press_ticks = s.pads[i].press_ticks - 1u8
+        }
+        if slow_poll {
+            s.pads[i].volume = DjNative.dj_sb_pad_vol(pi)
+            let nm = c_str_buf_256 { mut buf => DjNative.dj_sb_pad_name(pi, mut buf) }
+            if !nm.is_empty() { s.pads[i].name = nm }
+        }
+    }
+
+    // Immediate suggestion refresh when either deck loads/finishes analysis!
+    if s.deck_a.wave_gen != prev_gen_a || s.deck_b.wave_gen != prev_gen_b || s.deck_a.has_track != prev_has_a || s.deck_b.has_track != prev_has_b {
+        rebuild_suggestions_if_needed(mut s)
+    }
+
+    if slow_poll {
+        let clk = c_str_buf_256 { mut buf => DjNative.dj_clock_hhmm(mut buf) }
+        if !clk.is_empty() { s.clock_str = clk }
+
+        // Silent background OTA check 5s after startup
+        if !s.ota_auto_checked && s.tick_count > 300 {
+            s.ota_auto_checked = true
+            let ver = c_str_buf_256 { mut buf => DjNative.dj_app_version(mut buf) }
+            if !ver.is_empty() { s.app_version = ver }
+            DjNative.dj_ota_check(1)
+        }
+        let prev_ota = s.ota_state
+        s.ota_state = DjNative.dj_ota_state()
+        let lv = c_str_buf_256 { mut buf => DjNative.dj_ota_latest_ver(mut buf) }
+        if !lv.is_empty() { s.ota_latest_ver = lv }
+        let os = c_str_buf_256 { mut buf => DjNative.dj_ota_status(mut buf) }
+        if !os.is_empty() { s.ota_status = os }
+        if s.ota_state == 2 && prev_ota != 2 {
+            s.status_banner = "Beta update v${s.ota_latest_ver} available — click ↑ v${s.ota_latest_ver} in top bar to install"
+        }
+
+        s.lib_scanning = DjNative.dj_lib_scanning() != 0
+        let lgen = DjNative.dj_lib_gen()
+        let cnt = DjNative.dj_lib_count()
+        if lgen != s.last_lib_gen || cnt.to_u64() != s.tracks.len() || (s.tick_count % 180 == 1) {
+            let prev_len = s.tracks.len()
+            s.last_lib_gen = lgen
+            let items: Vec<TrackInfo> = Vec.with_capacity(cnt.to_u64())
+            for i in 0..cnt {
+                items.push(TrackInfo {
+                    index: i,
+                    title: c_str_buf_256 { mut buf => DjNative.dj_lib_title(i, mut buf) },
+                    artist: c_str_buf_256 { mut buf => DjNative.dj_lib_artist(i, mut buf) },
+                    genre: c_str_buf_256 { mut buf => DjNative.dj_lib_genre(i, mut buf) },
+                    path: c_str_buf_512 { mut buf => DjNative.dj_lib_path(i, mut buf) },
+                    source: DjNative.dj_lib_source(i),
+                    duration_sec: DjNative.dj_lib_dur(i),
+                    bpm: DjNative.dj_lib_bpm(i),
+                    cam_num: DjNative.dj_lib_cam_num(i),
+                    cam_maj: DjNative.dj_lib_cam_maj(i),
+                })
+            }
+            s.tracks = items
+            apply_track_sort(mut s)
+            if prev_len > 0 && s.tracks.len() > prev_len {
+                let added = s.tracks.len() - prev_len
+                s.status_banner = "SoFTTSeek auto-sync: +${added} new track(s) detected"
+            }
+            if !s.auto_loaded_initial && s.tracks.len() >= 1 && !s.deck_a.has_track && !s.deck_a.loading {
+                s.auto_loaded_initial = true
+                let t0 = s.tracks[0]
+                engine_load_file(0, t0.path, t0.title, t0.artist, t0.genre)
+                if s.tracks.len() >= 2 {
+                    let t1 = s.tracks[1]
+                    engine_load_file(1, t1.path, t1.title, t1.artist, t1.genre)
+                }
+            }
+        }
+
+        s.yt_searching = DjNative.dj_yt_searching() != 0
+        let yst = c_str_buf_256 { mut buf => DjNative.dj_yt_status(mut buf) }
+        if !yst.is_empty() { s.yt_status = yst }
+        let ycnt = DjNative.dj_yt_count()
+        if ycnt != s.last_yt_count {
+            s.last_yt_count = ycnt
+            let ylist: Vec<YtTrack> = Vec.with_capacity(ycnt.to_u64())
+            for i in 0..ycnt {
+                ylist.push(YtTrack {
+                    index: i,
+                    id: c_str_buf_256 { mut buf => DjNative.dj_yt_id(i, mut buf) },
+                    title: c_str_buf_256 { mut buf => DjNative.dj_yt_title(i, mut buf) },
+                    channel: c_str_buf_256 { mut buf => DjNative.dj_yt_channel(i, mut buf) },
+                    url: c_str_buf_512 { mut buf => DjNative.dj_yt_url(i, mut buf) },
+                    dur_sec: DjNative.dj_yt_dur(i),
+                })
+            }
+            s.yt_results = ylist
+        }
+
+        s.mi_searching = DjNative.dj_mi_searching() != 0
+        let mst = c_str_buf_256 { mut buf => DjNative.dj_mi_status(mut buf) }
+        if !mst.is_empty() { s.mi_status = mst }
+        let mcnt = DjNative.dj_mi_count()
+        if mcnt != s.last_mi_count {
+            s.last_mi_count = mcnt
+            let mlist: Vec<MiSound> = Vec.with_capacity(mcnt.to_u64())
+            for i in 0..mcnt {
+                mlist.push(MiSound {
+                    index: i,
+                    name: c_str_buf_256 { mut buf => DjNative.dj_mi_name(i, mut buf) },
+                })
+            }
+            s.mi_results = mlist
+        }
+
+        rebuild_suggestions_if_needed(mut s)
+    }
+}
+
+priv fn deck_is_locked(s: AppState, deck: i32, force: bool) -> bool {
+    if force || !s.lock_playing_deck { return false }
+    if deck == 0 { s.deck_a.playing } else { s.deck_b.playing }
+}
+
+pub fn is_track_played(s: AppState, path: str) -> bool {
+    if path.is_empty() { return false }
+    for i in 0..s.played_paths.len() {
+        if s.played_paths[i] == path { return true }
+    }
+    false
+}
+
+priv fn mark_path_played(mut s: AppState, path: str) {
+    if path.is_empty() || is_track_played(s, path) { return }
+    s.played_paths.push(path.clone())
+}
+
+priv fn load_lib_into_deck(mut s: AppState, deck: i32, lib_idx: i32, force: bool) needs { DjNative } {
+    if deck_is_locked(s, deck, force) {
+        let dn = if deck == 0 { "1" } else { "2" }
+        s.status_banner = "Deck ${dn} is LOCKED while playing — hold Shift or unlock in footer"
+        return
+    }
+    for i in 0..s.tracks.len() {
+        if s.tracks[i].index == lib_idx {
+            let t = s.tracks[i]
+            engine_load_file(deck, t.path, t.title, t.artist, t.genre)
+            mark_path_played(mut s, t.path)
+            let dn = if deck == 0 { "1" } else { "2" }
+            s.status_banner = "Loaded '${t.title}' → Deck ${dn}"
+            return
+        }
+    }
+}
+
+priv fn load_yt_into_deck(mut s: AppState, deck: i32, yt_idx: i32, force: bool) needs { DjNative } {
+    if deck_is_locked(s, deck, force) {
+        let dn = if deck == 0 { "1" } else { "2" }
+        s.status_banner = "Deck ${dn} is LOCKED while playing — hold Shift or unlock in footer"
+        return
+    }
+    let idx = yt_idx.to_u64()
+    if idx < s.yt_results.len() {
+        let y = s.yt_results[idx]
+        engine_load_youtube(deck, y.url, y.id, y.title, y.channel)
+        let dn = if deck == 0 { "1" } else { "2" }
+        s.status_banner = "Streaming YouTube '${y.title}' → Deck ${dn}..."
+    }
+}
+
+priv fn pick_idle_deck(s: AppState, force: bool) -> i32 {
+    if !s.deck_a.playing && (!s.deck_a.has_track || s.deck_b.playing) { return 0 }
+    if !s.deck_b.playing { return 1 }
+    if !s.deck_a.playing { return 0 }
+    if force || !s.lock_playing_deck { 0 } else { -1 }
+}
+
+priv fn run_yt_search(mut s: AppState) needs { DjNative } {
+    let q = s.yt_field.value.trim()
+    if !q.is_empty() {
+        s.yt_searching = true
+        s.yt_status = "Searching YouTube for '${q}'..."
+        s.status_banner = "Searching YouTube: ${q}"
+        engine_yt_search(q)
+    }
+}
+
+priv fn run_mi_search(mut s: AppState) needs { DjNative } {
+    let q = s.mi_field.value.trim()
+    if !q.is_empty() {
+        s.mi_searching = true
+        s.mi_status = "Searching MyInstants for '${q}'..."
+        engine_mi_search(q)
+    }
+}
+
+pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { DjNative, ui.desktop.Host } {
+    match move msg {
+        Msg.Tick => poll_engine(mut s)
+        Msg.WindowResized { w, h } => {
+            if w > 100.0 { s.win_w = w }
+            if h > 100.0 { s.win_h = h }
+        }
+        Msg.SelectTab { tab } => {
+            s.active_tab = tab
+            s.genre_filter = ""
+            if tab == BrowseTab.Soundboard {
+                s.view_mode = ViewMode.Soundboard
+            } else if s.view_mode == ViewMode.Soundboard {
+                s.view_mode = ViewMode.Scope
+            }
+            if tab == BrowseTab.Suggestions {
+                s.last_sugg_sig = ""
+                rebuild_suggestions_if_needed(mut s)
+            }
+        }
+        Msg.SelectViewMode { mode } => {
+            s.view_mode = mode
+            if mode == ViewMode.Soundboard {
+                s.active_tab = BrowseTab.Soundboard
+            } else if s.active_tab == BrowseTab.Soundboard {
+                s.active_tab = BrowseTab.All
+            }
+        }
+        Msg.SetGenreFilter { genre } => {
+            s.genre_filter = genre
+            if s.active_tab == BrowseTab.Soundboard || s.active_tab == BrowseTab.YouTube || s.active_tab == BrowseTab.Suggestions {
+                s.active_tab = BrowseTab.All
+                if s.view_mode == ViewMode.Soundboard { s.view_mode = ViewMode.Scope }
+            }
+        }
+        Msg.SetHarmonicFilter { deck } => {
+            if s.active_tab == BrowseTab.Suggestions {
+                s.suggest_ref_deck = deck
+                s.suggest_manual_ref = true
+                s.last_sugg_sig = ""
+                rebuild_suggestions_if_needed(mut s)
+            } else {
+                if s.active_tab == BrowseTab.YouTube || s.active_tab == BrowseTab.Soundboard {
+                    s.active_tab = BrowseTab.All
+                    if s.view_mode == ViewMode.Soundboard { s.view_mode = ViewMode.Scope }
+                }
+                if s.harmonic_filter_deck == deck {
+                    s.harmonic_filter_deck = -1
+                } else {
+                    s.harmonic_filter_deck = deck
+                }
+            }
+        }
+        Msg.SortTracks { col } => {
+            if s.sort_col == col { s.sort_asc = !s.sort_asc } else { s.sort_col = col; s.sort_asc = true }
+            apply_track_sort(mut s)
+            if s.active_tab == BrowseTab.Suggestions {
+                apply_suggestions_sort(mut s)
+            }
+        }
+        Msg.ResetSort => {
+            s.sort_col = 0
+            s.sort_asc = true
+            apply_track_sort(mut s)
+            if s.active_tab == BrowseTab.Suggestions {
+                apply_suggestions_sort(mut s)
+            }
+        }
+        Msg.ToggleShortcuts => { s.show_shortcuts = !s.show_shortcuts }
+        Msg.ToggleQuickSoundboard => { s.show_quick_sb = !s.show_quick_sb }
+        Msg.ToggleDeckLock => {
+            s.lock_playing_deck = !s.lock_playing_deck
+            s.status_banner = if s.lock_playing_deck { "Playing-Deck Lock: ON (prevents accidental overwrite)" } else { "Playing-Deck Lock: OFF" }
+        }
+        Msg.ToggleEditGrid { deck } => {
+            if deck == 0 { s.edit_grid_a = !s.edit_grid_a } else { s.edit_grid_b = !s.edit_grid_b }
+        }
+        Msg.ClearSearch => {
+            s.search_field.set("")
+        }
+        Msg.SubmitActiveSearch => {
+            if s.active_tab == BrowseTab.YouTube {
+                run_yt_search(mut s)
+                cmds.focus(ui.Id.none())
+                s.text_input_focused = false
+            } else if s.active_tab == BrowseTab.Soundboard || s.view_mode == ViewMode.Soundboard {
+                run_mi_search(mut s)
+                cmds.focus(ui.Id.none())
+                s.text_input_focused = false
+            } else if s.text_input_focused {
+                cmds.focus(ui.Id.none())
+                s.text_input_focused = false
+            }
+        }
+        Msg.BlurSearch => {
+            cmds.focus(ui.Id.none())
+            s.text_input_focused = false
+        }
+        Msg.FocusLibSearch => {
+            let root = ui.Id.root().child("root")
+            let target_id = if s.active_tab == BrowseTab.YouTube {
+                root.child("browser-split").child("main-pane").child("yt-pane").child("yt-bar").child("yt-query")
+            } else if s.active_tab == BrowseTab.Soundboard || s.view_mode == ViewMode.Soundboard {
+                root.child("browser-split").child("main-pane").child("sb-full").child("mi-browser").child("mi-srow").child("mi-query")
+            } else {
+                root.child("lib-toolbar").child("ltb-r").child("ltb-srch-wrap").child("lib-search")
+            }
+            cmds.focus(target_id)
+            s.text_input_focused = true
+        }
+        Msg.RevealLastRec => {
+            DjNative.dj_reveal_last_rec()
+        }
+        Msg.CheckOtaUpdate => {
+            s.ota_state = 1
+            s.status_banner = "Checking GitHub for Sanguine beta updates..."
+            DjNative.dj_ota_check(0)
+        }
+        Msg.InstallOtaUpdate => {
+            s.ota_state = 3
+            s.status_banner = "Downloading & installing Sanguine v${s.ota_latest_ver}..."
+            DjNative.dj_ota_install()
+        }
+
+        Msg.TogglePlay { deck } => {
+            DjNative.dj_deck_toggle_play(deck)
+            poll_deck(deck, mut if deck == 0 { s.deck_a } else { s.deck_b }, false)
+            let pth = if deck == 0 { s.deck_a.path.clone() } else { s.deck_b.path.clone() }
+            if (deck == 0 && s.deck_a.playing) || (deck == 1 && s.deck_b.playing) {
+                mark_path_played(mut s, pth)
+            }
+        }
+        Msg.Cue { deck } => {
+            DjNative.dj_deck_cue(deck)
+            poll_deck(deck, mut if deck == 0 { s.deck_a } else { s.deck_b }, false)
+        }
+        Msg.HotCue { deck, slot, clear } => {
+            DjNative.dj_deck_hot_cue(deck, slot, if clear { 1 } else { 0 })
+            if !clear && slot >= 0 && slot < 8 {
+                if deck == 0 { s.deck_a.cue_flash_ticks[slot.to_u64()] = 10u8 }
+                else { s.deck_b.cue_flash_ticks[slot.to_u64()] = 10u8 }
+            }
+            poll_deck(deck, mut if deck == 0 { s.deck_a } else { s.deck_b }, false)
+        }
+        Msg.ScrubBegin { deck } => {
+            DjNative.dj_deck_scrub_begin(deck)
+        }
+        Msg.ScrubOffset { deck, delta_sec } => {
+            DjNative.dj_deck_scrub_offset(deck, delta_sec)
+            let p = DjNative.dj_deck_pos_sec(deck)
+            if deck == 0 { s.deck_a.pos_sec = p } else { s.deck_b.pos_sec = p }
+        }
+        Msg.ScrubToNorm { deck, norm } => {
+            let dur = if deck == 0 { s.deck_a.dur_sec } else { s.deck_b.dur_sec }
+            if dur > 0.1 {
+                DjNative.dj_deck_scrub_to(deck, norm * dur)
+                let p = DjNative.dj_deck_pos_sec(deck)
+                if deck == 0 { s.deck_a.pos_sec = p } else { s.deck_b.pos_sec = p }
+            }
+        }
+        Msg.ScrubEnd { deck } => {
+            DjNative.dj_deck_scrub_end(deck)
+            let p = DjNative.dj_deck_pos_sec(deck)
+            if deck == 0 { s.deck_a.pos_sec = p } else { s.deck_b.pos_sec = p }
+        }
+
+        // True Polar-Angle Dual-Zone Jog Wheel with corner-drag & smooth spindle-crossing guards!
+        Msg.JogDragStart { deck, angle, is_rim, inside, in_spindle } => {
+            if deck == 0 {
+                s.jog_active_a = inside
+                s.jog_in_spindle_a = in_spindle
+                s.jog_prev_angle_a = angle
+                s.jog_accum_rad_a = 0.0
+                s.jog_rim_mode_a = is_rim
+            } else {
+                s.jog_active_b = inside
+                s.jog_in_spindle_b = in_spindle
+                s.jog_prev_angle_b = angle
+                s.jog_accum_rad_b = 0.0
+                s.jog_rim_mode_b = is_rim
+            }
+            if inside && !is_rim {
+                DjNative.dj_deck_scrub_begin(deck)
+            }
+        }
+        Msg.JogDragMove { deck, angle, dist } => {
+            let active = if deck == 0 { s.jog_active_a } else { s.jog_active_b }
+            if !active { return }
+            if dist < 12.0 {
+                if deck == 0 { s.jog_in_spindle_a = true } else { s.jog_in_spindle_b = true }
+                return
+            }
+            let was_spindle = if deck == 0 { s.jog_in_spindle_a } else { s.jog_in_spindle_b }
+            if was_spindle {
+                if deck == 0 { s.jog_in_spindle_a = false; s.jog_prev_angle_a = angle }
+                else { s.jog_in_spindle_b = false; s.jog_prev_angle_b = angle }
+                return
+            }
+            let prev = if deck == 0 { s.jog_prev_angle_a } else { s.jog_prev_angle_b }
+            let da_raw = angle - prev
+            let pi: f32 = 3.14159265
+            let da = if da_raw > pi { da_raw - 2.0 * pi } else if da_raw < -pi { da_raw + 2.0 * pi } else { da_raw }
+            if deck == 0 { s.jog_prev_angle_a = angle } else { s.jog_prev_angle_b = angle }
+            let is_rim = if deck == 0 { s.jog_rim_mode_a } else { s.jog_rim_mode_b }
+            if is_rim {
+                let amt = da * 1.4
+                let cl = if amt < -0.15 { -0.15 } else if amt > 0.15 { 0.15 } else { amt }
+                DjNative.dj_deck_nudge(deck, cl)
+            } else {
+                let acc = (if deck == 0 { s.jog_accum_rad_a } else { s.jog_accum_rad_b }) + da
+                if deck == 0 { s.jog_accum_rad_a = acc } else { s.jog_accum_rad_b = acc }
+                DjNative.dj_deck_scrub_offset(deck, acc / 3.4906585)
+                let p = DjNative.dj_deck_pos_sec(deck)
+                if deck == 0 { s.deck_a.pos_sec = p } else { s.deck_b.pos_sec = p }
+            }
+        }
+        Msg.JogDragEnd { deck } => {
+            let active = if deck == 0 { s.jog_active_a } else { s.jog_active_b }
+            let is_rim = if deck == 0 { s.jog_rim_mode_a } else { s.jog_rim_mode_b }
+            if active && !is_rim {
+                DjNative.dj_deck_scrub_end(deck)
+            }
+            if deck == 0 { s.jog_active_a = false; s.jog_in_spindle_a = false; s.jog_rim_mode_a = false }
+            else { s.jog_active_b = false; s.jog_in_spindle_b = false; s.jog_rim_mode_b = false }
+        }
+
+        Msg.JumpTransient { deck, dir } => {
+            DjNative.dj_deck_jump_transient(deck, dir)
+            let p = DjNative.dj_deck_pos_sec(deck)
+            if deck == 0 { s.deck_a.pos_sec = p } else { s.deck_b.pos_sec = p }
+        }
+        Msg.ToggleSnap { deck } => {
+            DjNative.dj_deck_toggle_snap(deck)
+            poll_deck(deck, mut if deck == 0 { s.deck_a } else { s.deck_b }, false)
+        }
+        Msg.SeekNorm { deck, norm } => {
+            DjNative.dj_deck_seek_norm(deck, norm)
+            let p = DjNative.dj_deck_pos_sec(deck)
+            if deck == 0 { s.deck_a.pos_sec = p } else { s.deck_b.pos_sec = p }
+        }
+        Msg.SeekDelta { deck, sec } => {
+            DjNative.dj_deck_seek_delta_sec(deck, sec)
+            let p = DjNative.dj_deck_pos_sec(deck)
+            if deck == 0 { s.deck_a.pos_sec = p } else { s.deck_b.pos_sec = p }
+        }
+        Msg.BeatJump { deck, beats } => {
+            DjNative.dj_deck_beatjump(deck, beats)
+            let p = DjNative.dj_deck_pos_sec(deck)
+            if deck == 0 { s.deck_a.pos_sec = p } else { s.deck_b.pos_sec = p }
+        }
+        Msg.CycleBeatJump { deck } => {
+            let cur = if deck == 0 { s.beatjump_beats_a } else { s.beatjump_beats_b }
+            let nxt = if cur == 1 { 2 } else if cur == 2 { 4 } else if cur == 4 { 8 } else if cur == 8 { 16 } else { 1 }
+            if deck == 0 { s.beatjump_beats_a = nxt } else { s.beatjump_beats_b = nxt }
+        }
+        Msg.Nudge { deck, amount } => { DjNative.dj_deck_nudge(deck, amount) }
+        Msg.SetPitch { deck, val } => {
+            let rng = if deck == 0 { s.deck_a.pitch_range } else { s.deck_b.pitch_range }
+            let detented = if val > -0.0008 && val < 0.0008 { 0.0 } else { val }
+            let cl = if detented < -rng { -rng } else if detented > rng { rng } else { detented }
+            DjNative.dj_deck_unsync(deck)
+            DjNative.dj_deck_set_pitch(deck, cl)
+            if deck == 0 { s.deck_a.pitch = cl; s.deck_a.synced = false } else { s.deck_b.pitch = cl; s.deck_b.synced = false }
+        }
+        Msg.PitchDragStart { deck, y, rect_y, rect_h, rel } => {
+            s.pitch_drag_start_val = if deck == 0 { s.deck_a.pitch } else { s.deck_b.pitch }
+            s.pitch_drag_start_y = y
+            s.pitch_drag_rel = rel
+            if !rel && rect_h > 24.0 {
+                let rng = if deck == 0 { s.deck_a.pitch_range } else { s.deck_b.pitch_range }
+                let norm = (y - rect_y - 12.0) / (rect_h - 24.0)
+                let cln = if norm < 0.0 { 0.0 } else if norm > 1.0 { 1.0 } else { norm }
+                let raw = (cln * 2.0 - 1.0) * rng
+                let det = if raw > -0.0008 && raw < 0.0008 { 0.0 } else { raw }
+                DjNative.dj_deck_unsync(deck)
+                DjNative.dj_deck_set_pitch(deck, det)
+                if deck == 0 { s.deck_a.pitch = det; s.deck_a.synced = false } else { s.deck_b.pitch = det; s.deck_b.synced = false }
+            }
+        }
+        Msg.PitchDragMove { deck, y, rect_y, rect_h } => {
+            if rect_h <= 24.0 { return }
+            let rng = if deck == 0 { s.deck_a.pitch_range } else { s.deck_b.pitch_range }
+            let span = rect_h - 24.0
+            let raw = if s.pitch_drag_rel {
+                s.pitch_drag_start_val + ((y - s.pitch_drag_start_y) / span) * (2.0 * rng)
+            } else {
+                let norm = (y - rect_y - 12.0) / span
+                let cln = if norm < 0.0 { 0.0 } else if norm > 1.0 { 1.0 } else { norm }
+                (cln * 2.0 - 1.0) * rng
+            }
+            let detented = if raw > -0.0008 && raw < 0.0008 { 0.0 } else { raw }
+            let cl = if detented < -rng { -rng } else if detented > rng { rng } else { detented }
+            DjNative.dj_deck_unsync(deck)
+            DjNative.dj_deck_set_pitch(deck, cl)
+            if deck == 0 { s.deck_a.pitch = cl; s.deck_a.synced = false } else { s.deck_b.pitch = cl; s.deck_b.synced = false }
+        }
+        Msg.StepPitch { deck, delta } => {
+            let rng = if deck == 0 { s.deck_a.pitch_range } else { s.deck_b.pitch_range }
+            let cur = if deck == 0 { s.deck_a.pitch } else { s.deck_b.pitch }
+            let nv = cur + delta
+            let cl = if nv < -rng { -rng } else if nv > rng { rng } else { nv }
+            DjNative.dj_deck_unsync(deck)
+            DjNative.dj_deck_set_pitch(deck, cl)
+            if deck == 0 { s.deck_a.pitch = cl; s.deck_a.synced = false } else { s.deck_b.pitch = cl; s.deck_b.synced = false }
+        }
+        Msg.ResetPitch { deck } => {
+            DjNative.dj_deck_unsync(deck)
+            DjNative.dj_deck_set_pitch(deck, 0.0)
+            if deck == 0 { s.deck_a.pitch = 0.0; s.deck_a.synced = false } else { s.deck_b.pitch = 0.0; s.deck_b.synced = false }
+        }
+        Msg.CyclePitchRange { deck } => {
+            let cur = if deck == 0 { s.deck_a.pitch_range } else { s.deck_b.pitch_range }
+            let next = if cur < 0.10 { 0.16 } else if cur < 0.25 { 0.50 } else { 0.08 }
+            if deck == 0 {
+                s.deck_a.pitch_range = next
+                if s.deck_a.pitch > next { s.deck_a.pitch = next; DjNative.dj_deck_set_pitch(0, next) }
+                if s.deck_a.pitch < -next { s.deck_a.pitch = -next; DjNative.dj_deck_set_pitch(0, -next) }
+            } else {
+                s.deck_b.pitch_range = next
+                if s.deck_b.pitch > next { s.deck_b.pitch = next; DjNative.dj_deck_set_pitch(1, next) }
+                if s.deck_b.pitch < -next { s.deck_b.pitch = -next; DjNative.dj_deck_set_pitch(1, -next) }
+            }
+        }
+        Msg.ToggleKeyLock { deck } => {
+            let next = if deck == 0 { !s.deck_a.key_lock } else { !s.deck_b.key_lock }
+            DjNative.dj_deck_set_key_lock(deck, if next { 1 } else { 0 })
+            if deck == 0 { s.deck_a.key_lock = next } else { s.deck_b.key_lock = next }
+        }
+        Msg.SyncDeck { deck } => {
+            DjNative.dj_deck_sync(deck)
+            poll_deck(deck, mut if deck == 0 { s.deck_a } else { s.deck_b }, false)
+            let pabs = (if deck == 0 { s.deck_a.pitch } else { s.deck_b.pitch }).abs()
+            if deck == 0 {
+                if pabs > s.deck_a.pitch_range { s.deck_a.pitch_range = if pabs <= 0.16 { 0.16 } else { 0.50 } }
+            } else {
+                if pabs > s.deck_b.pitch_range { s.deck_b.pitch_range = if pabs <= 0.16 { 0.16 } else { 0.50 } }
+            }
+        }
+        Msg.UnsyncDeck { deck } => {
+            DjNative.dj_deck_unsync(deck)
+            if deck == 0 { s.deck_a.synced = false } else { s.deck_b.synced = false }
+        }
+        Msg.SetFirstBeat { deck } => {
+            DjNative.dj_deck_set_first_beat(deck)
+            poll_deck(deck, mut if deck == 0 { s.deck_a } else { s.deck_b }, false)
+            s.status_banner = "Beat 1 downbeat anchored to playhead"
+        }
+        Msg.ShiftGrid { deck, delta_ms } => {
+            DjNative.dj_deck_shift_grid(deck, delta_ms)
+            poll_deck(deck, mut if deck == 0 { s.deck_a } else { s.deck_b }, false)
+        }
+        Msg.ScaleBpm { deck, factor } => {
+            DjNative.dj_deck_scale_bpm(deck, factor)
+            poll_deck(deck, mut if deck == 0 { s.deck_a } else { s.deck_b }, false)
+        }
+        Msg.ToggleLoop { deck } => {
+            DjNative.dj_deck_toggle_loop(deck)
+            poll_deck(deck, mut if deck == 0 { s.deck_a } else { s.deck_b }, false)
+        }
+        Msg.ActivateLoopBeats { deck, beats } => {
+            DjNative.dj_deck_activate_loop_beats(deck, beats)
+            poll_deck(deck, mut if deck == 0 { s.deck_a } else { s.deck_b }, false)
+        }
+        Msg.StepLoopBeats { deck, dir } => {
+            let cur = if deck == 0 { s.deck_a.loop_beats } else { s.deck_b.loop_beats }
+            let next = if dir > 0 {
+                if cur == -4 { -2 } else if cur == -2 { 1 } else if cur >= 32 { 32 } else { cur * 2 }
+            } else {
+                if cur <= -4 { -4 } else if cur == -2 { -4 } else if cur == 1 { -2 } else { cur / 2 }
+            }
+            DjNative.dj_deck_set_loop_beats(deck, next)
+            if deck == 0 { s.deck_a.loop_beats = next } else { s.deck_b.loop_beats = next }
+        }
+        Msg.SetGain { deck, val } => {
+            let cl = if val < 0.0 { 0.0 } else if val > 1.0 { 1.0 } else { val }
+            DjNative.dj_deck_set_gain(deck, cl)
+            if deck == 0 { s.deck_a.gain = cl } else { s.deck_b.gain = cl }
+        }
+        Msg.StepGain { deck, delta } => {
+            let cur = if deck == 0 { s.deck_a.gain } else { s.deck_b.gain }
+            let pos = if cur <= 0.0 { 0.0 } else if cur >= 1.0 { 1.0 } else { cur.sqrt() }
+            let np = pos + delta
+            let clp = if np < 0.0 { 0.0 } else if np > 1.0 { 1.0 } else { np }
+            let ng = clp * clp
+            DjNative.dj_deck_set_gain(deck, ng)
+            if deck == 0 { s.deck_a.gain = ng } else { s.deck_b.gain = ng }
+        }
+
+        Msg.EqDragStart { deck, band } => {
+            let d = if deck == 0 { s.deck_a } else { s.deck_b }
+            s.eq_drag_start_val = if band == 0 { d.eq_low } else if band == 1 { d.eq_mid } else { d.eq_high }
+        }
+        Msg.EqDragMove { deck, band, dy, fine } => {
+            let sens = if fine { 320.0 } else { 95.0 }
+            let raw = s.eq_drag_start_val - dy / sens
+            let detented = if raw > 0.975 && raw < 1.025 { 1.0 } else { raw }
+            let cl = if detented < 0.0 { 0.0 } else if detented > 2.0 { 2.0 } else { detented }
+            DjNative.dj_deck_set_eq(deck, band, cl)
+            if deck == 0 {
+                if band == 0 { s.deck_a.eq_low = cl } else if band == 1 { s.deck_a.eq_mid = cl } else { s.deck_a.eq_high = cl }
+            } else {
+                if band == 0 { s.deck_b.eq_low = cl } else if band == 1 { s.deck_b.eq_mid = cl } else { s.deck_b.eq_high = cl }
+            }
+        }
+        Msg.StepEq { deck, band, delta } => {
+            let d = if deck == 0 { s.deck_a } else { s.deck_b }
+            let cur = if band == 0 { d.eq_low } else if band == 1 { d.eq_mid } else { d.eq_high }
+            let nv = cur + delta
+            let cl = if nv < 0.0 { 0.0 } else if nv > 2.0 { 2.0 } else { nv }
+            DjNative.dj_deck_set_eq(deck, band, cl)
+            if deck == 0 {
+                if band == 0 { s.deck_a.eq_low = cl } else if band == 1 { s.deck_a.eq_mid = cl } else { s.deck_a.eq_high = cl }
+            } else {
+                if band == 0 { s.deck_b.eq_low = cl } else if band == 1 { s.deck_b.eq_mid = cl } else { s.deck_b.eq_high = cl }
+            }
+        }
+        Msg.ResetEq { deck, band } => {
+            DjNative.dj_deck_set_eq(deck, band, 1.0)
+            if deck == 0 {
+                if band == 0 { s.deck_a.eq_low = 1.0 } else if band == 1 { s.deck_a.eq_mid = 1.0 } else { s.deck_a.eq_high = 1.0 }
+            } else {
+                if band == 0 { s.deck_b.eq_low = 1.0 } else if band == 1 { s.deck_b.eq_mid = 1.0 } else { s.deck_b.eq_high = 1.0 }
+            }
+        }
+        Msg.ToggleKill { deck, band } => {
+            DjNative.dj_deck_toggle_kill(deck, band)
+            poll_deck(deck, mut if deck == 0 { s.deck_a } else { s.deck_b }, false)
+        }
+
+        Msg.FilterDragStart { deck } => {
+            s.filter_drag_start = if deck == 0 { s.deck_a.filter } else { s.deck_b.filter }
+        }
+        Msg.FilterDragMove { deck, dy } => {
+            let raw = s.filter_drag_start - dy / 95.0
+            let det = if raw > -0.04 && raw < 0.04 { 0.0 } else { raw }
+            let cl = if det < -1.0 { -1.0 } else if det > 1.0 { 1.0 } else { det }
+            DjNative.dj_deck_set_filter(deck, cl)
+            if deck == 0 { s.deck_a.filter = cl } else { s.deck_b.filter = cl }
+        }
+        Msg.StepFilter { deck, delta } => {
+            let cur = if deck == 0 { s.deck_a.filter } else { s.deck_b.filter }
+            let raw = cur + delta
+            let det = if raw > -0.03 && raw < 0.03 { 0.0 } else { raw }
+            let cl = if det < -1.0 { -1.0 } else if det > 1.0 { 1.0 } else { det }
+            DjNative.dj_deck_set_filter(deck, cl)
+            if deck == 0 { s.deck_a.filter = cl } else { s.deck_b.filter = cl }
+        }
+        Msg.ResetFilter { deck } => {
+            DjNative.dj_deck_set_filter(deck, 0.0)
+            if deck == 0 { s.deck_a.filter = 0.0 } else { s.deck_b.filter = 0.0 }
+        }
+
+        Msg.SetCrossfader { val } => {
+            let detented = if s.xf_curve != 1 && val > -0.028 && val < 0.028 { 0.0 } else { val }
+            let cl = if detented < -1.0 { -1.0 } else if detented > 1.0 { 1.0 } else { detented }
+            s.crossfader = cl
+            DjNative.dj_set_crossfader(cl)
+        }
+        Msg.StepCrossfader { delta } => {
+            let nv = s.crossfader + delta
+            let cl = if nv < -1.0 { -1.0 } else if nv > 1.0 { 1.0 } else { nv }
+            s.crossfader = cl
+            DjNative.dj_set_crossfader(cl)
+        }
+        Msg.ResetCrossfader => {
+            s.crossfader = 0.0
+            DjNative.dj_set_crossfader(0.0)
+        }
+        Msg.CycleXfCurve => {
+            let next = (s.xf_curve + 1) % 3
+            s.xf_curve = next
+            DjNative.dj_set_xf_curve(next)
+        }
+        Msg.SetMasterVol { val } => {
+            let det = if val > 0.97 && val < 1.03 { 1.0 } else { val }
+            let cl = if det < 0.0 { 0.0 } else if det > 1.2 { 1.2 } else { det }
+            s.master_vol = cl
+            DjNative.dj_set_master_vol(cl)
+        }
+        Msg.StepMasterVol { delta } => {
+            let nv = s.master_vol + delta
+            let cl = if nv < 0.0 { 0.0 } else if nv > 1.2 { 1.2 } else { nv }
+            s.master_vol = cl
+            DjNative.dj_set_master_vol(cl)
+        }
+        Msg.ResetMasterVol => {
+            s.master_vol = 1.0
+            DjNative.dj_set_master_vol(1.0)
+        }
+        Msg.ToggleRecord => {
+            let rec = DjNative.dj_toggle_record()
+            s.recording = rec != 0
+            if s.recording {
+                s.last_rec_saved = false
+                s.status_banner = "Recording live stereo mix → ~/Music/Sanguine-Recordings..."
+            } else {
+                let rp = c_str_buf_512 { mut buf => DjNative.dj_last_rec_path(mut buf) }
+                s.last_rec_saved = !rp.is_empty()
+                s.status_banner = if rp.is_empty() { "Recording saved" } else { "Saved WAV mix → ${rp}" }
+            }
+        }
+        Msg.SetWaveZoom { val } => {
+            s.wave_zoom = if val < 0.5 { 0.5 } else if val > 8.0 { 8.0 } else { val }
+        }
+        Msg.ZoomWave { dir } => {
+            let z = if dir > 0 { s.wave_zoom * 1.25 } else { s.wave_zoom / 1.25 }
+            s.wave_zoom = if z < 0.5 { 0.5 } else if z > 8.0 { 8.0 } else { z }
+        }
+
+        // Selection, Keyboard Nav (strictly visible rows!) & Drag-and-Drop
+        Msg.SelectRow { row_id } => { s.selected_row = row_id }
+        Msg.StepSelectedRow { dir } => {
+            if s.active_tab == BrowseTab.YouTube {
+                let n = s.yt_results.len()
+                if n > 0 {
+                    let cur_i: i64 = if s.selected_row >= 10000 { (s.selected_row - 10000).to_i64() } else { -1 }
+                    let nxt = cur_i + dir.to_i64()
+                    let cl = if nxt < 0 { 0 } else if nxt >= n.to_i64() { n.to_i64() - 1 } else { nxt }
+                    s.selected_row = 10000 + cl.to_i32()
+                }
+            } else {
+                let vis = visible_track_indices(s)
+                if vis.len() > 0 {
+                    let cur_pos: i64 = -1
+                    for i in 0..vis.len() {
+                        if vis[i] == s.selected_row { cur_pos = i.to_i64(); break }
+                    }
+                    let nxt = cur_pos + dir.to_i64()
+                    let cl = if nxt < 0 { 0 } else if nxt >= vis.len().to_i64() { vis.len().to_i64() - 1 } else { nxt }
+                    s.selected_row = vis[cl.to_u64()]
+                }
+            }
+        }
+        Msg.LoadSelectedToDeck { deck, force } => {
+            if s.selected_row >= 10000 {
+                load_yt_into_deck(mut s, deck, s.selected_row - 10000, force)
+            } else if s.selected_row >= 0 {
+                load_lib_into_deck(mut s, deck, s.selected_row, force)
+            }
+        }
+        Msg.DoubleClickLibTrack { lib_idx, force } => {
+            let d = pick_idle_deck(s, force)
+            if d < 0 {
+                s.status_banner = "Both decks are playing & LOCKED — hold Shift to force load"
+            } else {
+                load_lib_into_deck(mut s, d, lib_idx, force)
+            }
+        }
+        Msg.DoubleClickYtTrack { yt_idx, force } => {
+            let d = pick_idle_deck(s, force)
+            if d < 0 {
+                s.status_banner = "Both decks are playing & LOCKED — hold Shift to force load"
+            } else {
+                load_yt_into_deck(mut s, d, yt_idx, force)
+            }
+        }
+        Msg.TrackDragStart { is_youtube, index, title, x, y } => {
+            let tl = s.view_mode == ViewMode.Timeline
+            let td = hit_test_deck_drop(x, y, s.win_w, s.show_shortcuts, tl)
+            s.dragging = Option.Some(DragTrack { is_youtube, index, title, x, y, target_deck: td })
+        }
+        Msg.TrackDragMove { x, y } => {
+            let prev = std.mem.replace(mut s.dragging, Option.None)
+            if prev is .Some(d) {
+                let tl = s.view_mode == ViewMode.Timeline
+                let td = hit_test_deck_drop(x, y, s.win_w, s.show_shortcuts, tl)
+                s.dragging = Option.Some(DragTrack {
+                    is_youtube: d.is_youtube, index: d.index, title: d.title, x, y, target_deck: td,
+                })
+            }
+        }
+        Msg.TrackDragEnd { x, y, force } => {
+            let drag = std.mem.replace(mut s.dragging, Option.None)
+            if drag is .Some(d) {
+                let tl = s.view_mode == ViewMode.Timeline
+                let td = hit_test_deck_drop(x, y, s.win_w, s.show_shortcuts, tl)
+                if td == 0 || td == 1 {
+                    if d.is_youtube {
+                        load_yt_into_deck(mut s, td, d.index, force)
+                    } else {
+                        load_lib_into_deck(mut s, td, d.index, force)
+                    }
+                }
+            }
+        }
+        Msg.TrackDragCancel => { s.dragging = Option.None }
+
+        Msg.LoadLibTrack { deck, lib_idx, force } => load_lib_into_deck(mut s, deck, lib_idx, force)
+        Msg.LoadYtTrack { deck, yt_idx, force } => load_yt_into_deck(mut s, deck, yt_idx, force)
+        Msg.SearchFieldChange { change } => { let _ = s.search_field.apply_change(change) }
+        Msg.YtFieldChange { change } => { let _ = s.yt_field.apply_change(change) }
+        Msg.RunYtSearch => run_yt_search(mut s)
+        Msg.MiFieldChange { change } => { let _ = s.mi_field.apply_change(change) }
+        Msg.RunMiSearch => run_mi_search(mut s)
+        Msg.RescanLibrary => {
+            s.lib_scanning = true
+            s.status_banner = "Syncing SoFTTSeek & Local Device folders..."
+            DjNative.dj_lib_rescan()
+        }
+        Msg.ImportLocalFiles => {
+            let opts = ui.desktop.OpenFileOptions {
+                title: Option.Some("Import Audio Tracks into Sanguine"),
+                prompt: Option.Some("Import"),
+                can_choose_files: true,
+                can_choose_directories: true,
+                allows_multiple: true,
+                allowed_extensions: ["mp3", "wav", "flac", "m4a", "aiff", "ogg", "opus", "aac"],
+            }
+            let picked: Option<Vec<str>> = try {
+                ui.desktop.open_files(opts)?
+            } catch {
+                _ => Option.None
+            }
+            if picked is .Some(paths) {
+                for i in 0..paths.len() {
+                    engine_add_local_file(paths[i])
+                }
+                s.last_lib_gen = 0
+                s.status_banner = "Imported ${paths.len()} local audio item(s)"
+                poll_engine(mut s)
+            }
+        }
+        Msg.OpenSofttseek => {
+            DjNative.dj_open_softtseek_app()
+            s.status_banner = "Launched SoFTTSeek.app — new downloads auto-sync every 2s"
+        }
+        Msg.SetSuggestDeck { deck } => {
+            s.suggest_ref_deck = deck
+            s.suggest_manual_ref = true
+            s.last_sugg_sig = ""
+            rebuild_suggestions_if_needed(mut s)
+        }
+
+        // Soundboard
+        Msg.SetSbPoly { poly } => {
+            s.sb_polyphonic = poly
+            DjNative.dj_sb_set_poly(if poly { 1 } else { 0 })
+            s.status_banner = if poly { "Soundboard: POLY (layer up to 64 overlapping drops)" } else { "Soundboard: MONO (clean single-voice retrigger)" }
+        }
+        Msg.TriggerPad { pad } => {
+            let cnt = DjNative.dj_sb_trigger(pad)
+            let pi = pad.to_u64()
+            if pi < s.pads.len() {
+                s.pads[pi].active_voices = cnt
+                s.pads[pi].press_ticks = 8u8
+            }
+            s.sb_total_voices = DjNative.dj_sb_total_voices()
+        }
+        Msg.StopPad { pad } => {
+            DjNative.dj_sb_stop_pad(pad)
+            s.sb_total_voices = DjNative.dj_sb_total_voices()
+        }
+        Msg.SetPadVol { pad, val } => {
+            let det = if val > 0.96 && val < 1.04 { 1.0 } else { val }
+            let cl = if det < 0.0 { 0.0 } else if det > 1.5 { 1.5 } else { det }
+            DjNative.dj_sb_set_pad_vol(pad, cl)
+            let pi = pad.to_u64()
+            if pi < s.pads.len() {
+                s.pads[pi].volume = cl
+                if cl > 0.01 && pi < 8 { s.pad_muted[pi] = false }
+            }
+        }
+        Msg.StepPadVol { pad, delta } => {
+            let pi = pad.to_u64()
+            if pi < s.pads.len() {
+                let nv = s.pads[pi].volume + delta
+                let cl = if nv < 0.0 { 0.0 } else if nv > 1.5 { 1.5 } else { nv }
+                DjNative.dj_sb_set_pad_vol(pad, cl)
+                s.pads[pi].volume = cl
+                if cl > 0.01 && pi < 8 { s.pad_muted[pi] = false }
+            }
+        }
+        Msg.ResetPadVol { pad } => {
+            DjNative.dj_sb_set_pad_vol(pad, 1.0)
+            let pi = pad.to_u64()
+            if pi < s.pads.len() { s.pads[pi].volume = 1.0 }
+            if pi < 8 { s.pad_muted[pi] = false }
+        }
+        Msg.TogglePadMute { pad } => {
+            let pi = pad.to_u64()
+            if pi < 8 && pi < s.pads.len() {
+                if s.pad_muted[pi] {
+                    s.pad_muted[pi] = false
+                    let restore = if s.pad_pre_mute_vol[pi] < 0.1 { 0.90 } else { s.pad_pre_mute_vol[pi] }
+                    s.pads[pi].volume = restore
+                    DjNative.dj_sb_set_pad_vol(pad, restore)
+                } else {
+                    s.pad_pre_mute_vol[pi] = if s.pads[pi].volume > 0.05 { s.pads[pi].volume } else { 0.90 }
+                    s.pad_muted[pi] = true
+                    s.pads[pi].volume = 0.0
+                    DjNative.dj_sb_set_pad_vol(pad, 0.0)
+                }
+            }
+        }
+        Msg.SetSbMasterVol { val } => {
+            let det = if val > 0.96 && val < 1.04 { 1.0 } else { val }
+            let cl = if det < 0.0 { 0.0 } else if det > 1.5 { 1.5 } else { det }
+            s.sb_master_vol = cl
+            DjNative.dj_sb_set_master_vol(cl)
+        }
+        Msg.StepSbMasterVol { delta } => {
+            let nv = s.sb_master_vol + delta
+            let cl = if nv < 0.0 { 0.0 } else if nv > 1.5 { 1.5 } else { nv }
+            s.sb_master_vol = cl
+            DjNative.dj_sb_set_master_vol(cl)
+        }
+        Msg.ResetSbMasterVol => {
+            s.sb_master_vol = 1.0
+            DjNative.dj_sb_set_master_vol(1.0)
+        }
+        Msg.StopAllPads => {
+            DjNative.dj_sb_stop_all()
+            s.sb_total_voices = 0
+            s.mi_preview_idx = -1
+            s.mi_preview_ticks = 0u16
+            for i in 0..s.pads.len() { s.pads[i].active_voices = 0 }
+        }
+        Msg.SelectAssignPad { pad } => { s.selected_assign_pad = pad }
+        Msg.AssignMiToPad { mi_idx } => {
+            DjNative.dj_sb_assign_myinstant(s.selected_assign_pad, mi_idx)
+            let pi = s.selected_assign_pad.to_u64()
+            if pi < s.pads.len() { s.pads[pi].loading = true }
+            s.status_banner = "Assigned MyInstants sound → Pad F${s.selected_assign_pad + 1}"
+        }
+        Msg.PreviewMi { mi_idx } => {
+            DjNative.dj_mi_preview(mi_idx)
+            s.mi_preview_idx = mi_idx
+            s.mi_preview_ticks = 140u16
+            s.status_banner = "Auditioning MyInstants sound..."
+        }
+    }
+}

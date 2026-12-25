@@ -1,0 +1,6 @@
+{
+  "version": "0.2.0",
+  "url": "https://github.com/AWD-tech/sanguine/releases/download/v0.2.0/Sanguine-macOS-arm64.zip",
+  "sha256": "7459ce43d40ac076433ac04767e5c743d1fbeecca3745be2c8a43f81ab7bfa90",
+  "notes": "Initial Sanguine beta release: 2x Retina RGB waveforms, 8-pad hot cues, LR4 EQ + Color Filter, SoFTTSeek live auto-sync, YouTube streaming, MyInstants 3D POLY/MONO soundboard, and OTA beta updater."
+}

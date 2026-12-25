@@ -1,0 +1,145 @@
+namespace blood_dj
+
+// 2x Retina GPU Waveform Texture Dimensions
+pub const WF_SCROLL_W: u64 = 1600
+pub const WF_SCROLL_H: u64 = 180
+pub const WF_OV_W: u64 = 1200
+pub const WF_OV_H: u64 = 64
+
+priv fn cues_sig(c: [f32; 8]) -> str {
+    "${(c[0] * 1000.0).to_i32()}|${(c[1] * 1000.0).to_i32()}|${(c[2] * 1000.0).to_i32()}|${(c[3] * 1000.0).to_i32()}|${(c[4] * 1000.0).to_i32()}|${(c[5] * 1000.0).to_i32()}|${(c[6] * 1000.0).to_i32()}|${(c[7] * 1000.0).to_i32()}"
+}
+
+priv fn is_search_field_id(fid: ui.Id) -> bool {
+    if fid.is_none() { return false }
+    let root = ui.Id.root().child("root")
+    let lib_id = root.child("lib-toolbar").child("ltb-r").child("ltb-srch-wrap").child("lib-search")
+    let yt_id = root.child("browser-split").child("main-pane").child("yt-pane").child("yt-bar").child("yt-query")
+    let mi_id = root.child("browser-split").child("main-pane").child("sb-full").child("mi-browser").child("mi-srow").child("mi-query")
+    fid == lib_id || fid == yt_id || fid == mi_id
+}
+
+priv fn refresh_waveform_textures(mut s: AppState, mut win: ui.Window) needs { DjNative, ui.WindowHost } {
+    if !s.wf_bufs_ready {
+        s.wf_scroll_buf = Vec.with_capacity(WF_SCROLL_W * WF_SCROLL_H * 4)
+        for _ in 0..(WF_SCROLL_W * WF_SCROLL_H * 4) { s.wf_scroll_buf.push(0u8) }
+        s.wf_ov_buf = Vec.with_capacity(WF_OV_W * WF_OV_H * 4)
+        for _ in 0..(WF_OV_W * WF_OV_H * 4) { s.wf_ov_buf.push(0u8) }
+        s.wf_bufs_ready = true
+    }
+
+    // Deck 1 scrolling RGB texture + independent pixel-quantized overview signature (includes pitch!)
+    let cs_a = cues_sig(s.deck_a.hot_cues)
+    let pa_sig = (s.deck_a.pitch * 10000.0).to_i32()
+    let sig_a = "${s.deck_a.wave_gen}|${(s.deck_a.pos_sec * 120.0).to_i64()}|${(s.wave_zoom * 100.0).to_i32()}|${pa_sig}|${s.deck_a.loop_active}|${s.deck_a.loop_beats}|${(s.deck_a.first_beat_sec * 1000.0).to_i64()}|${(s.deck_a.bpm * 100.0).to_i32()}|${cs_a}"
+    if sig_a != s.wf_sig_a || s.wf_scroll_a.is_none() {
+        s.wf_sig_a = sig_a
+        let _ = DjNative.dj_render_scroll_wave_rgba(0, s.wave_zoom, mut s.wf_scroll_buf.items.slice_mut(0, WF_SCROLL_W * WF_SCROLL_H * 4), WF_SCROLL_W.to_i32(), WF_SCROLL_H.to_i32())
+        if s.wf_scroll_a.is_none() {
+            s.wf_scroll_a = win.upload_image(s.wf_scroll_buf.view_of(), WF_SCROLL_W, WF_SCROLL_H)
+        } else {
+            s.wf_scroll_a = win.replace_image(s.wf_scroll_a, s.wf_scroll_buf.view_of(), WF_SCROLL_W, WF_SCROLL_H)
+        }
+    }
+    let px_a = if s.deck_a.dur_sec > 0.1 { ((s.deck_a.pos_sec / s.deck_a.dur_sec) * WF_OV_W.to_f32()).to_i32() } else { 0 }
+    let ov_sig_a = "${s.deck_a.wave_gen}|${px_a}|${(s.wave_zoom * 100.0).to_i32()}|${pa_sig}|${s.deck_a.loop_active}|${s.deck_a.loop_beats}|${cs_a}"
+    if ov_sig_a != s.wf_ov_sig_a || s.wf_ov_a.is_none() {
+        s.wf_ov_sig_a = ov_sig_a
+        let _ = DjNative.dj_render_overview_wave_rgba(0, s.wave_zoom, mut s.wf_ov_buf.items.slice_mut(0, WF_OV_W * WF_OV_H * 4), WF_OV_W.to_i32(), WF_OV_H.to_i32())
+        if s.wf_ov_a.is_none() {
+            s.wf_ov_a = win.upload_image(s.wf_ov_buf.view_of(), WF_OV_W, WF_OV_H)
+        } else {
+            s.wf_ov_a = win.replace_image(s.wf_ov_a, s.wf_ov_buf.view_of(), WF_OV_W, WF_OV_H)
+        }
+    }
+
+    // Deck 2 scrolling RGB texture + independent pixel-quantized overview signature (includes pitch!)
+    let cs_b = cues_sig(s.deck_b.hot_cues)
+    let pb_sig = (s.deck_b.pitch * 10000.0).to_i32()
+    let sig_b = "${s.deck_b.wave_gen}|${(s.deck_b.pos_sec * 120.0).to_i64()}|${(s.wave_zoom * 100.0).to_i32()}|${pb_sig}|${s.deck_b.loop_active}|${s.deck_b.loop_beats}|${(s.deck_b.first_beat_sec * 1000.0).to_i64()}|${(s.deck_b.bpm * 100.0).to_i32()}|${cs_b}"
+    if sig_b != s.wf_sig_b || s.wf_scroll_b.is_none() {
+        s.wf_sig_b = sig_b
+        let _ = DjNative.dj_render_scroll_wave_rgba(1, s.wave_zoom, mut s.wf_scroll_buf.items.slice_mut(0, WF_SCROLL_W * WF_SCROLL_H * 4), WF_SCROLL_W.to_i32(), WF_SCROLL_H.to_i32())
+        if s.wf_scroll_b.is_none() {
+            s.wf_scroll_b = win.upload_image(s.wf_scroll_buf.view_of(), WF_SCROLL_W, WF_SCROLL_H)
+        } else {
+            s.wf_scroll_b = win.replace_image(s.wf_scroll_b, s.wf_scroll_buf.view_of(), WF_SCROLL_W, WF_SCROLL_H)
+        }
+    }
+    let px_b = if s.deck_b.dur_sec > 0.1 { ((s.deck_b.pos_sec / s.deck_b.dur_sec) * WF_OV_W.to_f32()).to_i32() } else { 0 }
+    let ov_sig_b = "${s.deck_b.wave_gen}|${px_b}|${(s.wave_zoom * 100.0).to_i32()}|${pb_sig}|${s.deck_b.loop_active}|${s.deck_b.loop_beats}|${cs_b}"
+    if ov_sig_b != s.wf_ov_sig_b || s.wf_ov_b.is_none() {
+        s.wf_ov_sig_b = ov_sig_b
+        let _ = DjNative.dj_render_overview_wave_rgba(1, s.wave_zoom, mut s.wf_ov_buf.items.slice_mut(0, WF_OV_W * WF_OV_H * 4), WF_OV_W.to_i32(), WF_OV_H.to_i32())
+        if s.wf_ov_b.is_none() {
+            s.wf_ov_b = win.upload_image(s.wf_ov_buf.view_of(), WF_OV_W, WF_OV_H)
+        } else {
+            s.wf_ov_b = win.replace_image(s.wf_ov_b, s.wf_ov_buf.view_of(), WF_OV_W, WF_OV_H)
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { DjNative, ui.WindowHost, ui.desktop.Host.Live } {
+        let audio_ok = DjNative.dj_init()
+        defer DjNative.dj_shutdown()
+
+        let shot_path = c_str_buf_512 { mut buf => DjNative.dj_env_shot_path(mut buf) }
+
+        let state = init_state()
+        if audio_ok == 0 {
+            state.status_banner = "UI active (CoreAudio output unavailable)"
+        }
+
+        let r = ui.app.Runner.open<ui.app.Main, Msg>()
+        defer r.close()
+
+        let win_spec = ui.app.WindowSpec {
+            kind: ui.app.WindowKind.Standard {
+                initial_size: ui.app.Size { w: 1440.0, h: 900.0 }
+                min: Option.Some(ui.app.Size { w: 1200.0, h: 760.0 })
+                toolbar: ui.app.Toolbar.Unified {}
+            }
+            theme: ui.tokens.Theme.Dark
+            capacity: 12288
+        }
+
+        while r.next(
+            mut state,
+            { _s, mut sh =>
+                sh.window_with(ui.app.MAIN, "Sanguine", win_spec)
+                sh.on_change { info => Msg.WindowResized { w: info.w, h: info.h } }
+                sh.every("tick", std.time.millis(16), Msg.Tick)
+            },
+            { _id, s, mut v => draw_app(s, mut v) },
+            { mut s, move msg, mut cmds => handle_msg(mut s, move msg, mut cmds) },
+        ) {
+            let focus_changed = false
+            if r.find_slot(ui.app.MAIN) is .Some(ix) {
+                let leased = r.take_slot(ix)
+                if move leased is .Some(lw) {
+                    defer r.restore_slot(ix, move lw)
+                    let typing = is_search_field_id(lw.session.scene.focused())
+                    if typing != state.text_input_focused {
+                        state.text_input_focused = typing
+                        lw.session.dirty = true
+                        focus_changed = true
+                    }
+                    if !state.icons_loaded {
+                        state.icons = load_icons(mut lw.sh)
+                        state.icons_loaded = true
+                    }
+                    refresh_waveform_textures(mut state, mut lw.sh)
+                    if !shot_path.is_empty() && !state.shot_taken && state.deck_a.has_track && state.deck_b.has_track && state.tick_count > 160 {
+                        let ok = lw.sh.screenshot(shot_path)
+                        if ok { state.shot_taken = true }
+                    }
+                }
+            }
+            if focus_changed {
+                r.invalidate(ui.app.MAIN)
+            }
+        }
+        0
+    }
+}

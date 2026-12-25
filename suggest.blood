@@ -1,0 +1,236 @@
+namespace blood_dj
+
+// Smart DJ Mix Suggestion Engine based on Camelot Key, BPM (direct & half/double-time), and Genre.
+
+pub struct TrackInfo {
+    pub index: i32
+    pub title: str
+    pub artist: str
+    pub genre: str
+    pub path: str
+    pub source: i32       // 0 = SoFTTSeek, 1 = Local, 2 = YouTube
+    pub duration_sec: f32
+    pub bpm: f32
+    pub cam_num: i32      // 1..12
+    pub cam_maj: i32      // 0 = A (minor), 1 = B (major)
+}
+
+pub struct MixSuggestion {
+    pub track_index: i32
+    pub score: i32        // 0..100
+    pub key_label: str
+    pub bpm_label: str
+    pub reason: str
+}
+
+pub fn camelot_label(num: i32, maj: i32) -> str {
+    if num < 1 || num > 12 {
+        return "--"
+    }
+    let letter = if maj == 1 { "B" } else { "A" }
+    "${num}${letter}"
+}
+
+pub fn camelot_musical_key(num: i32, maj: i32) -> str {
+    if maj == 0 {
+        match num {
+            1 => "Abm"
+            2 => "Ebm"
+            3 => "Bbm"
+            4 => "Fm"
+            5 => "Cm"
+            6 => "Gm"
+            7 => "Dm"
+            8 => "Am"
+            9 => "Em"
+            10 => "Bm"
+            11 => "F#m"
+            12 => "Dbm"
+            _ => "--"
+        }
+    } else {
+        match num {
+            1 => "B"
+            2 => "F#"
+            3 => "Db"
+            4 => "Ab"
+            5 => "Eb"
+            6 => "Bb"
+            7 => "F"
+            8 => "C"
+            9 => "G"
+            10 => "D"
+            11 => "A"
+            12 => "E"
+            _ => "--"
+        }
+    }
+}
+
+priv fn wheel_dist(a: i32, b: i32) -> i32 {
+    let diff = if a >= b { a - b } else { b - a }
+    let wrap = 12 - diff
+    if diff < wrap { diff } else { wrap }
+}
+
+priv fn abs_f32(x: f32) -> f32 {
+    if x < 0.0 { 0.0 - x } else { x }
+}
+
+priv fn genre_family(g: str) -> i32 {
+    if g.contains("Afro") || g.contains("Amapiano") { return 1 }
+    if g.contains("Hip") || g.contains("Rap") || g.contains("Trap") { return 2 }
+    if g.contains("R&B") || g.contains("Soul") { return 3 }
+    if g.contains("Garage") || g.contains("DnB") || g.contains("Drum") { return 4 }
+    if g.contains("House") || g.contains("Club") || g.contains("Techno") || g.contains("EDM") { return 5 }
+    6
+}
+
+pub fn score_mix_pair(
+    ref_bpm: f32,
+    ref_num: i32,
+    ref_maj: i32,
+    ref_genre: str,
+    cand_bpm: f32,
+    cand_num: i32,
+    cand_maj: i32,
+    cand_genre: str,
+) -> (i32, str) {
+    // 1. Harmonic Camelot Wheel score (0..45)
+    let mut_key_score: i32 = 10
+    let mut_key_reason: str = "Key jump"
+    if ref_num >= 1 && ref_num <= 12 && cand_num >= 1 && cand_num <= 12 {
+        let dist = wheel_dist(ref_num, cand_num)
+        let same_mode = ref_maj == cand_maj
+        if dist == 0 && same_mode {
+            mut_key_score = 45
+            mut_key_reason = "Exact Key"
+        } else if (dist == 1 && same_mode) || (dist == 0 && !same_mode) {
+            mut_key_score = 39
+            mut_key_reason = "Harmonic"
+        } else if dist == 2 && same_mode {
+            mut_key_score = 28
+            mut_key_reason = "Energy +2"
+        } else if dist == 1 && !same_mode {
+            mut_key_score = 25
+            mut_key_reason = "Mood Shift"
+        } else if dist <= 3 {
+            mut_key_score = 16
+            mut_key_reason = "Near Key"
+        } else {
+            mut_key_score = 6
+            mut_key_reason = "Clash"
+        }
+    }
+
+    // 2. BPM Compatibility score (0..35), supporting direct & half/double time
+    let mut_bpm_score: i32 = 0
+    let mut_bpm_reason: str = "Tempo gap"
+    if ref_bpm > 40.0 && cand_bpm > 40.0 {
+        let pct_direct = abs_f32(cand_bpm - ref_bpm) / ref_bpm
+        let pct_double = abs_f32(cand_bpm * 2.0 - ref_bpm) / ref_bpm
+        let pct_half = abs_f32(cand_bpm * 0.5 - ref_bpm) / ref_bpm
+        if pct_direct <= 0.025 {
+            mut_bpm_score = 35
+            mut_bpm_reason = "Locked BPM"
+        } else if pct_direct <= 0.06 {
+            mut_bpm_score = 29
+            mut_bpm_reason = "Tight BPM"
+        } else if pct_direct <= 0.11 {
+            mut_bpm_score = 20
+            mut_bpm_reason = "Blend BPM"
+        } else if pct_double <= 0.06 || pct_half <= 0.06 {
+            mut_bpm_score = 27
+            mut_bpm_reason = "Half/2x BPM"
+        } else if pct_direct <= 0.18 {
+            mut_bpm_score = 10
+            mut_bpm_reason = "Pitch Stretch"
+        } else {
+            mut_bpm_score = 2
+            mut_bpm_reason = "Wide BPM"
+        }
+    }
+
+    // 3. Genre Compatibility score (0..20)
+    let mut_genre_score: i32 = 4
+    let mut_genre_tag: str = ""
+    if ref_genre == cand_genre && !ref_genre.is_empty() {
+        mut_genre_score = 20
+        mut_genre_tag = "Same Genre"
+    } else {
+        let rf = genre_family(ref_genre)
+        let cf = genre_family(cand_genre)
+        if rf == cf {
+            mut_genre_score = 16
+            mut_genre_tag = "Genre Fit"
+        } else if (rf == 1 && (cf == 2 || cf == 3)) || (rf == 2 && (cf == 1 || cf == 3)) || (rf == 4 && cf == 5) || (rf == 5 && cf == 4) {
+            mut_genre_score = 12
+            mut_genre_tag = "Cross-Genre"
+        }
+    }
+
+    let total = mut_key_score + mut_bpm_score + mut_genre_score
+    let clamped = if total > 100 { 100 } else { total }
+    let reason = if mut_genre_tag.is_empty() {
+        "${mut_key_reason} · ${mut_bpm_reason}"
+    } else {
+        "${mut_key_reason} · ${mut_bpm_reason} · ${mut_genre_tag}"
+    }
+    (clamped, reason)
+}
+
+pub fn build_suggestions(
+    ref_bpm: f32,
+    ref_num: i32,
+    ref_maj: i32,
+    ref_genre: str,
+    ref_title: str,
+    tracks: [TrackInfo],
+) -> Vec<MixSuggestion> {
+    let out: Vec<MixSuggestion> = []
+    for i in 0..tracks.len() {
+        let t = tracks[i]
+        if t.title == ref_title && !ref_title.is_empty() {
+            continue
+        }
+        let (sc, reason) = score_mix_pair(ref_bpm, ref_num, ref_maj, ref_genre, t.bpm, t.cam_num, t.cam_maj, t.genre)
+        let bpm_s = std.text.fmt_f32_fixed(t.bpm, 1)
+        out.push(MixSuggestion {
+            track_index: t.index,
+            score: sc,
+            key_label: camelot_label(t.cam_num, t.cam_maj),
+            bpm_label: "${bpm_s} BPM",
+            reason: reason,
+        })
+    }
+    // Sort descending by score
+    out.sort_by { a, b =>
+        if a.score > b.score { Ordering.Less }
+        else if a.score < b.score { Ordering.Greater }
+        else { Ordering.Equal }
+    }
+    out
+}
+
+test "camelot exact and adjacent harmonic match scores high" {
+    let (exact_sc, _) = score_mix_pair(102.0, 10, 0, "Afrobeats", 103.0, 10, 0, "Afrobeats")
+    assert exact_sc == 100
+
+    let (adj_sc, _) = score_mix_pair(102.0, 10, 0, "Afrobeats", 105.0, 11, 0, "Afrobeats")
+    assert adj_sc >= 85
+
+    let (rel_sc, _) = score_mix_pair(100.0, 10, 0, "Afrobeats", 100.0, 10, 1, "Hip-Hop")
+    assert rel_sc >= 80
+}
+
+test "half-time and double-time BPM transitions are detected" {
+    let (ht_sc, reason) = score_mix_pair(140.0, 8, 0, "UK Garage / DnB", 70.5, 8, 0, "UK Garage / DnB")
+    assert ht_sc >= 85
+    assert reason.contains("Half/2x BPM")
+}
+
+test "camelot wheel wraps cleanly between 12A and 1A" {
+    let (wrap_sc, reason) = score_mix_pair(124.0, 12, 0, "House / Club", 125.0, 1, 0, "House / Club")
+    assert wrap_sc >= 90
+    assert reason.contains("Harmonic")
+}
