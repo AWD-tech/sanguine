@@ -16,7 +16,7 @@ cp -R "$ROOT_DIR/Sanguine.app" "$STAGE_DIR/Sanguine.app"
 ln -s /Applications "$STAGE_DIR/Applications"
 
 cat > "$STAGE_DIR/BETA INSTALL NOTE.txt" << 'EOF'
-Sanguine DJ v0.2.3 (Apple Silicon M1 / M2 / M3 / M4 / M5 · macOS 12.0+)
+Sanguine DJ v0.2.4 (Apple Silicon M1 / M2 / M3 / M4 / M5 · macOS 12.0+)
 
 INSTALL:
 1. Drag Sanguine.app onto the Applications folder icon.

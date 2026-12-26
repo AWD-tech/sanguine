@@ -19,6 +19,14 @@ cp -R ./Sanguine.app /Applications/Sanguine.app
 xattr -cr /Applications/Sanguine.app
 ```
 
+## Fullscreen regression test
+
+After building, run `sh tests/fullscreen.sh` in a logged-in Mac session. The test opens a separate instance with a temporary music library, enters fullscreen twice, and checks the visible selection after clicking Timeline, FX Board, and Scope. It also verifies that the window toolbar returns on exit.
+
+## Updating from v0.2.3
+
+The update checker shipped in v0.2.3 cannot read the feed. Install [v0.2.4](https://github.com/AWD-tech/sanguine/releases/tag/v0.2.4) manually once to restore in-app updates.
+
 ## Push an OTA Beta Update to Testers
 ```bash
 chmod +x scripts/push_ota_beta.sh

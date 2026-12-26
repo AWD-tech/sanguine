@@ -2,6 +2,7 @@ namespace blood_dj
 
 extern service DjNative {
     fn dj_init() -> i32 = "dj_init"
+    fn dj_configure_window() = "dj_configure_window"
     fn dj_apply_app_icon() = "dj_apply_app_icon"
     fn dj_shutdown() = "dj_shutdown"
 

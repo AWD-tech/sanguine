@@ -1,6 +1,6 @@
 {
-  "version": "0.2.3",
-  "url": "https://github.com/AWD-tech/sanguine/releases/download/v0.2.3/Sanguine-macOS-arm64.zip",
-  "sha256": "04a31c753926eb1c7e73c128134c7319efe54cafa0ebb8b997e0c422a0618ffe",
-  "notes": "Sanguine v0.2.3: Self-contained M-series macOS 12.0+ build with native CoreAudio ExtAudioFile decoder (no Homebrew/ffmpeg required), bundled yt-dlp helper, ad-hoc bundle signing, and distributable Sanguine.dmg packager."
+  "version": "0.2.4",
+  "url": "https://github.com/AWD-tech/sanguine/releases/download/v0.2.4/Sanguine-macOS-arm64.zip",
+  "sha256": "7830d0d0d1096c3ee56b8927daab8162bccf076b6fb27f01c35f9e2dcd38045a",
+  "notes": "Keeps the header visible and clickable in fullscreen. Repairs update checks and verifies downloads before installing. On v0.2.3, install this release manually once."
 }

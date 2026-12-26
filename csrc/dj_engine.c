@@ -20,11 +20,11 @@
 #include <time.h>
 #include <unistd.h>
 
-#define DJ_APP_VERSION "0.2.3"
+#define DJ_APP_VERSION "0.2.4"
 #define DJ_ENV_BLOCK 64
 #define DJ_MAX_SPOTIFY 256
 #define DJ_OTA_MANIFEST_URL "https://raw.githubusercontent.com/AWD-tech/sanguine/main/ota/manifest.json"
-#define DJ_OTA_RELEASES_API "https://api.github.com/repos/AWD-tech/sanguine/releases/latest"
+
 
 #define DJ_SAMPLE_RATE 48000
 #define DJ_WAVE_BINS 8192
@@ -579,7 +579,6 @@ typedef struct {
     char ota_latest_ver[32];
     char ota_download_url[DJ_STR_PATH];
     char ota_sha256[80];
-    char ota_notes[DJ_STR_SHORT];
     char ota_status[DJ_STR_SHORT];
 } EngineState;
 
@@ -4768,45 +4767,15 @@ static bool semver_is_newer(const char *cand, const char *curr) {
     return cpat > apat;
 }
 
+extern bool dj_read_manifest(const char *, char *, size_t, char *, size_t, char *, size_t);
+
 static void *ota_check_worker(void *arg) {
     int silent = (int)(intptr_t)arg;
     const char *override = getenv("SANGUINE_OTA_URL");
     const char *murl = (override && override[0]) ? override : DJ_OTA_MANIFEST_URL;
 
-    char cmd[DJ_STR_PATH * 4];
-    snprintf(cmd, sizeof(cmd),
-             "python3 -c \"import urllib.request, json, sys; "
-             "def grab(u): "
-             "  req=urllib.request.Request(u, headers={'User-Agent':'Sanguine-OTA/" DJ_APP_VERSION "'}); "
-             "  return json.loads(urllib.request.urlopen(req, timeout=8).read().decode('utf-8','ignore')); "
-             "out=None; "
-             "try: "
-             "  d=grab(sys.argv[1]); "
-             "  out=(d.get('version',''), d.get('url',''), d.get('sha256',''), d.get('notes','')); "
-             "except Exception: "
-             "  try: "
-             "    r=grab(sys.argv[2]); "
-             "    tag=r.get('tag_name','').lstrip('vV'); "
-             "    url=''; "
-             "    for a in r.get('assets',[]): "
-             "      if a.get('name','').endswith('.zip'): url=a.get('browser_download_url',''); break; "
-             "    out=(tag, url, '', (r.get('name') or '').replace('\\n',' ')); "
-             "  except Exception: pass; "
-             "if out and out[0]: print('\\t'.join([str(x).replace('\\t',' ').replace('\\n',' ') for x in out]))\" "
-             "\"%s\" \"%s\" 2>/dev/null",
-             murl, DJ_OTA_RELEASES_API);
-
-    FILE *fp = popen(cmd, "r");
-    char line[DJ_STR_PATH * 3];
-    bool got = false;
-    if (fp) {
-        if (fgets(line, sizeof(line), fp)) {
-            size_t l = strlen(line);
-            while (l > 0 && (line[l - 1] == '\n' || line[l - 1] == '\r')) line[--l] = '\0';
-            if (l > 0) got = true;
-        }
-        pclose(fp);
-    }
+    char ver[sizeof(G.ota_latest_ver)], url[sizeof(G.ota_download_url)], sha[sizeof(G.ota_sha256)];
+    bool got = dj_read_manifest(murl, ver, sizeof(ver), url, sizeof(url), sha, sizeof(sha));
 
     pthread_mutex_lock(&G.data_mu);
     if (!got) {
@@ -4821,21 +4790,9 @@ static void *ota_check_worker(void *arg) {
         return NULL;
     }
 
-    char *p1 = strchr(line, '\t');
-    char *p2 = p1 ? strchr(p1 + 1, '\t') : NULL;
-    char *p3 = p2 ? strchr(p2 + 1, '\t') : NULL;
-    if (p1) *p1 = '\0';
-    if (p2) *p2 = '\0';
-    if (p3) *p3 = '\0';
-    const char *ver = line;
-    const char *url = p1 ? p1 + 1 : "";
-    const char *sha = p2 ? p2 + 1 : "";
-    const char *notes = p3 ? p3 + 1 : "";
-
     str_copy(G.ota_latest_ver, sizeof(G.ota_latest_ver), ver);
     str_copy(G.ota_download_url, sizeof(G.ota_download_url), url);
     str_copy(G.ota_sha256, sizeof(G.ota_sha256), sha);
-    str_copy(G.ota_notes, sizeof(G.ota_notes), notes);
 
     if (semver_is_newer(ver, DJ_APP_VERSION) && url[0]) {
         atomic_store(&G.ota_state, 2);
@@ -4848,22 +4805,7 @@ static void *ota_check_worker(void *arg) {
     return NULL;
 }
 
-static void resolve_current_app_bundle(char *out, size_t cap) {
-    char exe[DJ_STR_PATH * 2];
-    uint32_t sz = sizeof(exe);
-    if (_NSGetExecutablePath(exe, &sz) == 0) {
-        char real_p[DJ_STR_PATH * 2];
-        if (realpath(exe, real_p)) {
-            char *marker = strstr(real_p, ".app/Contents/MacOS/");
-            if (marker) {
-                marker[4] = '\0';
-                str_copy(out, cap, real_p);
-                return;
-            }
-        }
-    }
-    str_copy(out, cap, "/Applications/Sanguine.app");
-}
+extern const char *dj_install_update(const char *url, const char *version, const char *sha);
 
 static void *ota_install_worker(void *arg) {
     (void)arg;
@@ -4874,73 +4816,14 @@ static void *ota_install_worker(void *arg) {
     str_copy(ver, sizeof(ver), G.ota_latest_ver);
     pthread_mutex_unlock(&G.data_mu);
 
-    if (!url[0]) {
-        atomic_store(&G.ota_state, -1);
-        str_copy(G.ota_status, sizeof(G.ota_status), "No OTA download URL");
-        return NULL;
-    }
-
-    char bundle_dst[DJ_STR_PATH];
-    resolve_current_app_bundle(bundle_dst, sizeof(bundle_dst));
-
-    char work_dir[DJ_STR_PATH];
-    snprintf(work_dir, sizeof(work_dir), "/tmp/sanguine_ota_%d", (int)getpid());
-    char zip_path[DJ_STR_PATH];
-    snprintf(zip_path, sizeof(zip_path), "%s/update.zip", work_dir);
-    char ext_dir[DJ_STR_PATH];
-    snprintf(ext_dir, sizeof(ext_dir), "%s/extracted", work_dir);
-
-    char cmd[DJ_STR_PATH * 6];
-    snprintf(cmd, sizeof(cmd),
-             "rm -rf \"%s\" && mkdir -p \"%s\" && curl -fsSL --retry 2 \"%s\" -o \"%s\"",
-             work_dir, ext_dir, url, zip_path);
-    if (system(cmd) != 0) {
+    const char *error = dj_install_update(url, ver, sha);
+    if (error) {
         pthread_mutex_lock(&G.data_mu);
+        str_copy(G.ota_status, sizeof(G.ota_status), error);
         atomic_store(&G.ota_state, -1);
-        str_copy(G.ota_status, sizeof(G.ota_status), "OTA download failed");
         pthread_mutex_unlock(&G.data_mu);
         return NULL;
     }
-
-    if (sha[0]) {
-        snprintf(cmd, sizeof(cmd),
-                 "got=$(shasum -a 256 \"%s\" | awk '{print $1}'); test \"$got\" = \"%s\"",
-                 zip_path, sha);
-        if (system(cmd) != 0) {
-            pthread_mutex_lock(&G.data_mu);
-            atomic_store(&G.ota_state, -1);
-            str_copy(G.ota_status, sizeof(G.ota_status), "OTA SHA-256 mismatch");
-            pthread_mutex_unlock(&G.data_mu);
-            return NULL;
-        }
-    }
-
-    snprintf(cmd, sizeof(cmd),
-             "ditto -xk \"%s\" \"%s\" && test -x \"%s/Sanguine.app/Contents/MacOS/Sanguine\"",
-             zip_path, ext_dir, ext_dir);
-    if (system(cmd) != 0) {
-        pthread_mutex_lock(&G.data_mu);
-        atomic_store(&G.ota_state, -1);
-        str_copy(G.ota_status, sizeof(G.ota_status), "OTA archive invalid");
-        pthread_mutex_unlock(&G.data_mu);
-        return NULL;
-    }
-
-    pthread_mutex_lock(&G.data_mu);
-    atomic_store(&G.ota_state, 4);
-    snprintf(G.ota_status, sizeof(G.ota_status), "Installing v%s & relaunching...", ver);
-    pthread_mutex_unlock(&G.data_mu);
-
-    /* Atomic swap + quarantine clear + relaunch in detached shell */
-    snprintf(cmd, sizeof(cmd),
-             "sh -c 'sleep 0.5; "
-             "rm -rf \"%s.old\"; "
-             "if [ -d \"%s\" ]; then mv \"%s\" \"%s.old\"; fi; "
-             "mv \"%s/Sanguine.app\" \"%s\" && xattr -cr \"%s\" && rm -rf \"%s.old\" \"%s\" && open -n \"%s\"' >/dev/null 2>&1 &",
-             bundle_dst, bundle_dst, bundle_dst, bundle_dst, ext_dir, bundle_dst, bundle_dst, bundle_dst, work_dir, bundle_dst);
-    int _r = system(cmd);
-    (void)_r;
-    usleep(250000);
     _exit(0);
     return NULL;
 }

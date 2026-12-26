@@ -95,6 +95,7 @@ pub fn main() -> u8 {
         let r = ui.app.Runner.open<ui.app.Main, Msg>()
         defer r.close()
 
+        DjNative.dj_configure_window()
         let win_spec = ui.app.WindowSpec {
             kind: ui.app.WindowKind.Standard {
                 initial_size: ui.app.Size { w: 1440.0, h: 900.0 }

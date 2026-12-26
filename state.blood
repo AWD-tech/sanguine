@@ -349,7 +349,7 @@ pub struct AppState {
     pub shot_taken: bool = false
 
     // OTA Beta Auto-Updater State
-    pub app_version: str = "0.2.3"
+    pub app_version: str = "0.2.4"
     pub ota_state: i32 = 0
     pub ota_latest_ver: str = ""
     pub ota_status: str = ""
@@ -847,6 +847,9 @@ pub fn poll_engine(mut s: AppState) needs { DjNative } {
         if !lv.is_empty() { s.ota_latest_ver = lv }
         let os = c_str_buf_256 { mut buf => DjNative.dj_ota_status(mut buf) }
         if !os.is_empty() { s.ota_status = os }
+        if s.ota_state != prev_ota && (s.ota_state == -1 || (s.ota_state == 5 && s.status_banner == "Checking GitHub for Sanguine beta updates...")) {
+            s.status_banner = s.ota_status.clone()
+        }
         if s.ota_state == 2 && prev_ota != 2 {
             s.status_banner = "Beta update v${s.ota_latest_ver} available — click ↑ v${s.ota_latest_ver} in top bar to install"
         }
@@ -1098,6 +1101,7 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
             DjNative.dj_reveal_last_rec()
         }
         Msg.CheckOtaUpdate => {
+            s.ota_auto_checked = true
             s.ota_state = 1
             s.status_banner = "Checking GitHub for Sanguine beta updates..."
             DjNative.dj_ota_check(0)
