@@ -7,16 +7,17 @@ cd "$ROOT_DIR"
 sh build_app.sh
 
 mkdir -p dist
-STAGE_DIR="/tmp/sanguine_dmg_stage"
+STAGE_DIR="$(mktemp -d)"
+trap 'rm -rf "$STAGE_DIR"' EXIT
+VERSION="$(plutil -extract CFBundleShortVersionString raw Sanguine.app/Contents/Info.plist)"
 DMG_OUT="$ROOT_DIR/dist/Sanguine-macOS-M-Series.dmg"
-rm -rf "$STAGE_DIR" "$DMG_OUT"
-mkdir -p "$STAGE_DIR"
+
 
 cp -R "$ROOT_DIR/Sanguine.app" "$STAGE_DIR/Sanguine.app"
 ln -s /Applications "$STAGE_DIR/Applications"
 
-cat > "$STAGE_DIR/BETA INSTALL NOTE.txt" << 'EOF'
-Sanguine DJ v0.2.4 (Apple Silicon M1 / M2 / M3 / M4 / M5 · macOS 12.0+)
+cat > "$STAGE_DIR/BETA INSTALL NOTE.txt" << EOF
+Sanguine DJ v$VERSION (Apple Silicon M1 / M2 / M3 / M4 / M5 · macOS 12.0+)
 
 INSTALL:
 1. Drag Sanguine.app onto the Applications folder icon.
@@ -34,9 +35,8 @@ hdiutil create \
     -imagekey zlib-level=9 \
     "$DMG_OUT"
 
-rm -rf "$STAGE_DIR"
 hdiutil verify "$DMG_OUT"
 
-cp "$DMG_OUT" "$HOME/Downloads/Sanguine.dmg"
-shasum -a 256 "$HOME/Downloads/Sanguine.dmg"
-ls -lh "$DMG_OUT" "$HOME/Downloads/Sanguine.dmg"
+cp "$DMG_OUT" "$HOME/Downloads/Sanguine-v$VERSION.dmg"
+shasum -a 256 "$HOME/Downloads/Sanguine-v$VERSION.dmg"
+ls -lh "$DMG_OUT" "$HOME/Downloads/Sanguine-v$VERSION.dmg"

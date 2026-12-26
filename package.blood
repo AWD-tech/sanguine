@@ -13,6 +13,7 @@ Package {
         macos: Link {
             c_sources: ["csrc/dj_engine.c", "csrc/mac_app.m"]
             c_flags: ["-O2", "-std=c11", "-fobjc-arc"]
+            libs: ["sqlite3"]
             frameworks: ["AudioToolbox", "CoreAudio", "CoreFoundation", "CoreServices", "AppKit"]
         }
     }

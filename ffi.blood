@@ -145,6 +145,7 @@ extern service DjNative {
     fn dj_spotify_status(mut dst: [u8]) -> u64 = "dj_spotify_status"
     fn dj_spotify_playlist_name(mut dst: [u8]) -> u64 = "dj_spotify_playlist_name"
 
+    fn dj_mi_snapshot() -> u64 = "dj_mi_snapshot"
     fn dj_mi_count() -> i32 = "dj_mi_count"
     fn dj_mi_searching() -> i32 = "dj_mi_searching"
     fn dj_mi_name(idx: i32, mut dst: [u8]) -> u64 = "dj_mi_name"

@@ -1,6 +1,6 @@
 {
-  "version": "0.2.4",
-  "url": "https://github.com/AWD-tech/sanguine/releases/download/v0.2.4/Sanguine-macOS-arm64.zip",
-  "sha256": "7830d0d0d1096c3ee56b8927daab8162bccf076b6fb27f01c35f9e2dcd38045a",
-  "notes": "Keeps the header visible and clickable in fullscreen. Repairs update checks and verifies downloads before installing. On v0.2.3, install this release manually once."
+  "version": "0.2.5",
+  "url": "https://github.com/AWD-tech/sanguine/releases/download/v0.2.5/Sanguine-macOS-arm64.zip",
+  "sha256": "a4d1b1e01ca045b5a5c44244d98130addf23f58e73c50130744fbc6ca4068d74",
+  "notes": "Fixes recording, deck loading and drop targets, soundboard searches, preview cancellation, custom SoFTTSeek folders and mix suggestions. Stop recording before updating from v0.2.4."
 }

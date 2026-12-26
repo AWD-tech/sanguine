@@ -2410,11 +2410,7 @@ pub fn draw_app(s: AppState, mut v: ui.View<Msg>) {
     let safe_ov_w = if ov_w < 200.0 { 200.0 } else { ov_w }
     let center_wf_w = if timeline { vw - 16.0 } else { vw - 612.0 }
     let safe_wf_w = if center_wf_w < 280.0 { 280.0 } else { center_wf_w }
-    let bay_h: f32 = if timeline {
-        if vh < 840.0 { 242.0 } else { 274.0 }
-    } else {
-        if vh < 840.0 { 196.0 } else { 222.0 }
-    }
+    let bay_h = deck_bay_height(vh, timeline)
     let lane_h: f32 = (bay_h - 32.0) * 0.5
 
     let root_st = v.style(ui.Style {}.with_bg(c_bg_app()))
@@ -2708,4 +2704,38 @@ test "window resize across 1440 -> 1200 -> 1680 -> 1200 stays overflow-free with
         let sf_cy = sf_r.y + sf_r.h * 0.5
         assert (sw_cy - sf_cy).abs() <= 1.5
     }
+}
+
+test "drops follow rendered waveform edges in compact Scope and Timeline" {
+    let s = make_test_state()
+    let shell = ui.FakeShell {}
+    for compact in [true, false] {
+        s.win_h = if compact { 760.0 } else { 900.0 }
+        for timeline in [true, false] {
+            s.view_mode = if timeline { ViewMode.Timeline } else { ViewMode.Scope }
+            s.show_shortcuts = timeline
+            let w = ui.Scene.open<Msg>(12288, s.win_w, s.win_h)
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw_app)
+            let waves = ui.Id.root().child("root").child("deck-bay").child("bay-wfs")
+            let a = w.slab.shown.presented[w.slab.shown.find(waves.child("cwf-wrap-A")) ?? 999999u64]
+            let b = w.slab.shown.presented[w.slab.shown.find(waves.child("cwf-wrap-B")) ?? 999999u64]
+            assert hit_test_deck_drop(s, a.x + a.w - 8.0, a.y + a.h - 3.0) == 0
+            assert hit_test_deck_drop(s, b.x + 8.0, b.y + 3.0) == 1
+            assert hit_test_deck_drop(s, 120.0, 20.0) == -1
+            assert hit_test_deck_drop(s, -1.0, 170.0) == -1
+        }
+    }
+}
+
+test "hidden selections cannot load with the deck keyboard shortcut" {
+    let s = make_test_state()
+    s.selected_row = 0
+    assert selection_visible(s)
+    s.active_tab = BrowseTab.Local
+    assert !selection_visible(s)
+    s.active_tab = BrowseTab.All
+    s.search_field.set("All I Need")
+    assert !selection_visible(s)
+    s.active_tab = BrowseTab.Soundboard
+    assert !selection_visible(s)
 }

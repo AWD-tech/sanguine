@@ -330,7 +330,7 @@ pub struct AppState {
     pub mi_results: Vec<MiSound> = []
     pub mi_searching: bool = false
     pub mi_status: str = "MyInstants ready"
-    pub last_mi_count: i32 = -1
+    pub last_mi_gen: u64 = 0
     pub mi_preview_idx: i32 = -1
     pub mi_preview_ticks: u16 = 0u16
 
@@ -349,7 +349,7 @@ pub struct AppState {
     pub shot_taken: bool = false
 
     // OTA Beta Auto-Updater State
-    pub app_version: str = "0.2.4"
+    pub app_version: str = "0.2.5"
     pub ota_state: i32 = 0
     pub ota_latest_ver: str = ""
     pub ota_status: str = ""
@@ -480,22 +480,54 @@ pub fn visible_track_indices(s: AppState) -> Vec<i32> {
     out
 }
 
-pub fn hit_test_deck_drop(x: f32, y: f32, win_w: f32, show_shortcuts: bool, timeline: bool) -> i32 {
-    let top_off = if show_shortcuts { 30.0 } else { 0.0 }
-    let hdr_end = 38.0 + top_off + 86.0
-    let bay_h = if timeline { 274.0 } else { 224.0 }
-    let bay_mid = hdr_end + bay_h * 0.5
-    let bay_end = hdr_end + bay_h
-    let mx_end = bay_end + 110.0
-    if y > mx_end { return -1 }
-    if y < hdr_end {
-        return if x < win_w * 0.5 { 0 } else { 1 }
+pub fn deck_bay_height(height: f32, timeline: bool) -> f32 {
+    if timeline { if height < 840.0 { 242.0 } else { 274.0 } }
+    else { if height < 840.0 { 196.0 } else { 222.0 } }
+}
+
+pub fn hit_test_deck_drop(s: AppState, x: f32, y: f32) -> i32 {
+    let timeline = s.view_mode == ViewMode.Timeline
+    let top = 55.0 + (if s.show_shortcuts { 30.0 } else { 0.0 })
+    let bay_top = top + 86.0
+    let bay_h = deck_bay_height(s.win_h, timeline)
+    let bay_end = bay_top + bay_h
+    if x < 0.0 || x >= s.win_w || y < top || y >= bay_end + 108.0 { return -1 }
+    if y < bay_top || y >= bay_end {
+        return if x < s.win_w * 0.5 { 0 } else { 1 }
     }
-    if x < 292.0 { return 0 }
-    if x > win_w - 292.0 { return 1 }
-    if y < bay_mid { return 0 }
-    if y < bay_end { return 1 }
-    if x < win_w * 0.5 { 0 } else { 1 }
+    if !timeline {
+        if x < 304.0 { return 0 }
+        if x >= s.win_w - 304.0 { return 1 }
+    }
+    // The waveform pair sits above the transient controls, with a 2pt bay inset.
+    let wave_end = bay_top + 2.0 + (bay_h - 32.0)
+    if y >= wave_end { return -1 }
+    if y < bay_top + 2.0 + (bay_h - 32.0) * 0.5 { 0 } else { 1 }
+}
+
+priv fn selection_visible(s: AppState) -> bool {
+    if s.selected_row < 0 || s.active_tab == BrowseTab.Soundboard { return false }
+    if s.active_tab == BrowseTab.YouTube {
+        return s.selected_row >= 10000 && s.selected_row < 10000 + s.yt_results.len().to_i32()
+    }
+    if s.active_tab == BrowseTab.Spotify {
+        return s.selected_row >= 20000 && s.selected_row < 20000 + s.spotify_tracks.len().to_i32()
+    }
+    let visible = visible_track_indices(s)
+    for i in 0..visible.len() {
+        if visible[i] == s.selected_row { return true }
+    }
+    false
+}
+
+priv fn toggle_pad_mute(mut s: AppState, pi: u64) {
+    if s.pad_muted[pi] {
+        s.pads[pi].volume = s.pad_pre_mute_vol[pi]
+    } else {
+        s.pad_pre_mute_vol[pi] = s.pads[pi].volume
+        s.pads[pi].volume = 0.0
+    }
+    s.pad_muted[pi] = !s.pad_muted[pi]
 }
 
 priv fn step_vu_peak(cur: f32, peak: f32, hold: u16) -> (f32, u16) {
@@ -587,10 +619,11 @@ priv fn rebuild_suggestions_if_needed(mut s: AppState) {
     let ref_maj = if ref_d.has_track { ref_d.cam_maj } else { 0 }
     let ref_genre = if ref_d.has_track && !ref_d.genre.is_empty() { ref_d.genre } else { "Afrobeats" }
     let ref_title = if ref_d.has_track { ref_d.title } else { "" }
-    let sig = "${s.suggest_ref_deck}|${s.tracks.len()}|${ref_title}|${ref_num}|${ref_maj}|${(ref_bpm * 2.0).to_i32()}"
+    let sig = "${s.suggest_ref_deck}|${s.tracks.len()}|${s.last_lib_gen}|${ref_genre}|${ref_title}|${ref_num}|${ref_maj}|${(ref_bpm * 2.0).to_i32()}"
     if sig != s.last_sugg_sig {
         s.last_sugg_sig = sig
         s.suggestions = build_suggestions(ref_bpm, ref_num, ref_maj, ref_genre, ref_title, s.tracks.view_of())
+        if s.sort_col != 0 { apply_suggestions_sort(mut s) }
     }
 }
 
@@ -698,6 +731,10 @@ pub fn poll_engine(mut s: AppState) needs { DjNative } {
     let ygen = DjNative.dj_yt_gen()
     let ysrch = DjNative.dj_yt_searching() != 0
     if ygen != s.last_yt_gen || ysrch != s.yt_searching {
+        if ygen != s.last_yt_gen && s.active_tab == BrowseTab.YouTube {
+            s.selected_row = -1
+            s.dragging = Option.None
+        }
         s.last_yt_gen = ygen
         s.yt_searching = ysrch
         let yst = c_str_buf_256 { mut buf => DjNative.dj_yt_status(mut buf) }
@@ -721,6 +758,10 @@ pub fn poll_engine(mut s: AppState) needs { DjNative } {
     let sp_gen = DjNative.dj_spotify_gen()
     let sp_sync = DjNative.dj_spotify_syncing() != 0
     if sp_gen != s.last_spotify_gen || sp_sync != s.spotify_syncing {
+        if sp_gen != s.last_spotify_gen && s.active_tab == BrowseTab.Spotify {
+            s.selected_row = -1
+            s.dragging = Option.None
+        }
         s.last_spotify_gen = sp_gen
         s.spotify_syncing = sp_sync
         let sps = c_str_buf_256 { mut buf => DjNative.dj_spotify_status(mut buf) }
@@ -794,7 +835,6 @@ pub fn poll_engine(mut s: AppState) needs { DjNative } {
     let cnt = DjNative.dj_lib_count()
     if lgen != s.last_lib_gen || cnt.to_u64() != s.tracks.len() || (s.tick_count % 180 == 1) {
         let prev_len = s.tracks.len()
-        s.last_lib_gen = lgen
         let items: Vec<TrackInfo> = Vec.with_capacity(cnt.to_u64())
         for i in 0..cnt {
             items.push(TrackInfo {
@@ -810,6 +850,22 @@ pub fn poll_engine(mut s: AppState) needs { DjNative } {
                 cam_maj: DjNative.dj_lib_cam_maj(i),
             })
         }
+        // Library indices shift when a watched file disappears.
+        if s.selected_row >= 0 && s.selected_row < 10000 {
+            let id = s.selected_row.to_u64()
+            let unchanged = false
+            for i in 0..s.tracks.len() {
+                if s.tracks[i].index == s.selected_row && id < items.len() && s.tracks[i].path == items[id].path {
+                    unchanged = true
+                    break
+                }
+            }
+            if !unchanged { s.selected_row = -1 }
+        }
+        if s.dragging is .Some(drag) {
+            if drag.source_kind == 0 && lgen != s.last_lib_gen { s.dragging = Option.None }
+        }
+        s.last_lib_gen = lgen
         s.tracks = items
         apply_track_sort(mut s)
         if prev_len > 0 && s.tracks.len() > prev_len {
@@ -857,9 +913,11 @@ pub fn poll_engine(mut s: AppState) needs { DjNative } {
         s.mi_searching = DjNative.dj_mi_searching() != 0
         let mst = c_str_buf_256 { mut buf => DjNative.dj_mi_status(mut buf) }
         if !mst.is_empty() { s.mi_status = mst }
-        let mcnt = DjNative.dj_mi_count()
-        if mcnt != s.last_mi_count {
-            s.last_mi_count = mcnt
+        let generation = DjNative.dj_mi_snapshot()
+        if generation != s.last_mi_gen {
+            s.last_mi_gen = generation
+            s.mi_preview_idx = -1
+            let mcnt = DjNative.dj_mi_count()
             let mlist: Vec<MiSound> = Vec.with_capacity(mcnt.to_u64())
             for i in 0..mcnt {
                 mlist.push(MiSound {
@@ -988,6 +1046,7 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
             if h > 100.0 { s.win_h = h }
         }
         Msg.SelectTab { tab } => {
+            s.selected_row = -1
             s.active_tab = tab
             s.genre_filter = ""
             if tab == BrowseTab.Soundboard {
@@ -1001,6 +1060,7 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
             }
         }
         Msg.SelectViewMode { mode } => {
+            if mode == ViewMode.Soundboard { s.selected_row = -1 }
             s.view_mode = mode
             if mode == ViewMode.Soundboard {
                 s.active_tab = BrowseTab.Soundboard
@@ -1107,6 +1167,10 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
             DjNative.dj_ota_check(0)
         }
         Msg.InstallOtaUpdate => {
+            if DjNative.dj_is_recording() != 0 {
+                s.status_banner = "Stop recording before installing the update"
+                return
+            }
             s.ota_state = 3
             s.status_banner = "Downloading & installing Sanguine v${s.ota_latest_ver}..."
             DjNative.dj_ota_install()
@@ -1479,8 +1543,13 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
         }
         Msg.ToggleRecord => {
             let rec = DjNative.dj_toggle_record()
-            s.recording = rec != 0
-            if s.recording {
+            s.recording = rec == 1
+            if rec < 0 {
+                s.last_rec_saved = false
+                s.status_banner = if rec == -3 { "Wait for the update to finish before recording" }
+                    else if rec == -2 { "Recording incomplete. Check available disk space." }
+                    else { "Could not start recording. Check Music folder access and disk space." }
+            } else if s.recording {
                 s.last_rec_saved = false
                 s.status_banner = "Recording live stereo mix → ~/Music/Sanguine-Recordings..."
             } else {
@@ -1500,6 +1569,7 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
         // Selection, Keyboard Nav (strictly visible rows!) & Drag-and-Drop
         Msg.SelectRow { row_id } => { s.selected_row = row_id }
         Msg.StepSelectedRow { dir } => {
+            if s.active_tab == BrowseTab.Soundboard { return }
             if s.active_tab == BrowseTab.YouTube {
                 let n = s.yt_results.len()
                 if n > 0 {
@@ -1530,6 +1600,11 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
             }
         }
         Msg.LoadSelectedToDeck { deck, force } => {
+            if !selection_visible(s) {
+                s.selected_row = -1
+                s.status_banner = "Select a visible track first"
+                return
+            }
             if s.selected_row >= 20000 {
                 load_spotify_into_deck(mut s, deck, s.selected_row - 20000, force)
             } else if s.selected_row >= 10000 {
@@ -1563,15 +1638,13 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
             }
         }
         Msg.TrackDragStart { source_kind, index, title, x, y } => {
-            let tl = s.view_mode == ViewMode.Timeline
-            let td = hit_test_deck_drop(x, y, s.win_w, s.show_shortcuts, tl)
+            let td = hit_test_deck_drop(s, x, y)
             s.dragging = Option.Some(DragTrack { source_kind, index, title, x, y, target_deck: td })
         }
         Msg.TrackDragMove { x, y } => {
             let prev = std.mem.replace(mut s.dragging, Option.None)
             if prev is .Some(d) {
-                let tl = s.view_mode == ViewMode.Timeline
-                let td = hit_test_deck_drop(x, y, s.win_w, s.show_shortcuts, tl)
+                let td = hit_test_deck_drop(s, x, y)
                 s.dragging = Option.Some(DragTrack {
                     source_kind: d.source_kind, index: d.index, title: d.title, x, y, target_deck: td,
                 })
@@ -1580,8 +1653,7 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
         Msg.TrackDragEnd { x, y, force } => {
             let drag = std.mem.replace(mut s.dragging, Option.None)
             if drag is .Some(d) {
-                let tl = s.view_mode == ViewMode.Timeline
-                let td = hit_test_deck_drop(x, y, s.win_w, s.show_shortcuts, tl)
+                let td = hit_test_deck_drop(s, x, y)
                 if td == 0 || td == 1 {
                     if d.source_kind == 2 {
                         load_spotify_into_deck(mut s, td, d.index, force)
@@ -1633,7 +1705,7 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
                 can_choose_files: true,
                 can_choose_directories: true,
                 allows_multiple: true,
-                allowed_extensions: ["mp3", "wav", "flac", "m4a", "aiff", "ogg", "opus", "aac"],
+                allowed_extensions: ["mp3", "wav", "flac", "m4a", "aiff", "aif", "ogg", "opus", "aac"],
             }
             let picked: Option<Vec<str>> = try {
                 ui.desktop.open_files(opts)?
@@ -1686,7 +1758,7 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
             let pi = pad.to_u64()
             if pi < s.pads.len() {
                 s.pads[pi].volume = cl
-                if cl > 0.01 && pi < 8 { s.pad_muted[pi] = false }
+                if cl > 0.0 && pi < 8 { s.pad_muted[pi] = false }
             }
         }
         Msg.StepPadVol { pad, delta } => {
@@ -1696,7 +1768,7 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
                 let cl = if nv < 0.0 { 0.0 } else if nv > 1.5 { 1.5 } else { nv }
                 DjNative.dj_sb_set_pad_vol(pad, cl)
                 s.pads[pi].volume = cl
-                if cl > 0.01 && pi < 8 { s.pad_muted[pi] = false }
+                if cl > 0.0 && pi < 8 { s.pad_muted[pi] = false }
             }
         }
         Msg.ResetPadVol { pad } => {
@@ -1708,17 +1780,8 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
         Msg.TogglePadMute { pad } => {
             let pi = pad.to_u64()
             if pi < 8 && pi < s.pads.len() {
-                if s.pad_muted[pi] {
-                    s.pad_muted[pi] = false
-                    let restore = if s.pad_pre_mute_vol[pi] < 0.1 { 0.90 } else { s.pad_pre_mute_vol[pi] }
-                    s.pads[pi].volume = restore
-                    DjNative.dj_sb_set_pad_vol(pad, restore)
-                } else {
-                    s.pad_pre_mute_vol[pi] = if s.pads[pi].volume > 0.05 { s.pads[pi].volume } else { 0.90 }
-                    s.pad_muted[pi] = true
-                    s.pads[pi].volume = 0.0
-                    DjNative.dj_sb_set_pad_vol(pad, 0.0)
-                }
+                toggle_pad_mute(mut s, pi)
+                DjNative.dj_sb_set_pad_vol(pad, s.pads[pi].volume)
             }
         }
         Msg.SetSbMasterVol { val } => {
@@ -1749,7 +1812,7 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
             DjNative.dj_sb_assign_myinstant(s.selected_assign_pad, mi_idx)
             let pi = s.selected_assign_pad.to_u64()
             if pi < s.pads.len() { s.pads[pi].loading = true }
-            s.status_banner = "Assigned MyInstants sound → Pad F${s.selected_assign_pad + 1}"
+            s.status_banner = "Loading MyInstants sound → Pad F${s.selected_assign_pad + 1}"
         }
         Msg.PreviewMi { mi_idx } => {
             DjNative.dj_mi_preview(mi_idx)
@@ -1757,5 +1820,16 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
             s.mi_preview_ticks = 140u16
             s.status_banner = "Auditioning MyInstants sound..."
         }
+    }
+}
+
+test "mute restores the precise level even for quiet and silent pads" {
+    let s = init_state()
+    for level in [0.0f32, 0.04, 0.08, 0.75, 1.25] {
+        s.pads[0].volume = level
+        toggle_pad_mute(mut s, 0)
+        assert s.pad_muted[0] && s.pads[0].volume == 0.0
+        toggle_pad_mute(mut s, 0)
+        assert !s.pad_muted[0] && s.pads[0].volume == level
     }
 }
