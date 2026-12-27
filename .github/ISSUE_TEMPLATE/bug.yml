@@ -1,0 +1,32 @@
+name: Report a bug
+description: Tell us what happened during a set, import, update or setup.
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: This report will be public. Remove personal paths, account details and private playlist links. Please do not upload music.
+  - type: input
+    id: setup
+    attributes:
+      label: Sanguine version, macOS version and Mac chip
+      placeholder: v0.5.1, macOS 15, M2
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we reproduce it?
+      description: Include the source, deck number and any shortcuts you used.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: What happened and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: hardware
+    attributes:
+      label: Hardware and routing, if relevant
+      description: Include controller, mixer, interface, output pairs and whether the issue affected the master or headphones.

@@ -1,17 +1,34 @@
-# Sanguine
+<div align="center">
+  <img src="assets/icon_512.png" alt="" width="100">
+  <h1>Sanguine</h1>
+  <p><strong>Four decks and a sampler for Apple silicon Macs.</strong><br>
+  Built by <a href="https://github.com/AWD-tech">AWD-tech</a> with <a href="https://blood-lang.org/">Blood</a> and Core Audio.</p>
+  <p><a href="https://github.com/AWD-tech/sanguine/releases/latest/download/Sanguine-macOS-M-Series.dmg"><strong>Download the Mac beta</strong></a> · <a href="https://github.com/AWD-tech/sanguine/releases/latest">Release notes</a> · <a href="docs/BOOTH.md">Booth setup</a> · <a href="https://github.com/AWD-tech/sanguine/issues/new/choose">Report a bug</a></p>
+</div>
 
-Native macOS ARM64 DJ console and live soundboard built in **Blood** + CoreAudio C DSP.
+![Sanguine playing four tracks with two waveforms, stem controls and the sampler visible](docs/images/sanguine.jpg)
 
-## Features
-- **Serato DJ Pro Inspired Console**: 2× Retina 60fps C-rasterized RGB waveforms with pixel-font bar numbers, transient markers, beat grids, 8-pad (`2×4`) Hot Cues, direct Auto-Loop (`1/4`–`32`) + selectable Beatjump, phase-compensated LR4 3-band EQ + bipolar Color Filter, and dual-zone 33.3 RPM virtual vinyl platters.
-- **Empty decks**: Startup and library scans leave all four decks empty until you choose a track.
-- **Music Sources**:
-  - **YouTube**: Native macOS search with one retry for timeouts, plus URL streaming via `yt-dlp` + `ffmpeg` (focus-safe typing — Spacebar and letters work freely inside all search bars). With FFmpeg installed, compatible transfers can play while buffering. Otherwise the deck waits for the complete file. The deck decoder supports up to 15 minutes per track.
-  - **SoFTTSeek Auto-Sync**: Reads `~/Library/Application Support/SoFTTSeek/softtseek.db` and watches SoFTTSeek & Local folders every 2 seconds automatically.
-  - **Local Device**: Scans `~/Music`, `~/Downloads`, and supports native macOS file/folder import.
-- **Harmonic Smart Mix Engine**: Ranks next tracks by Camelot Wheel (`1A–12B`), direct & half/double-time BPM, and genre compatibility.
-- **MyInstants 3D Soundboard**: 32 slots across four banks of eight pads (`Z X C V B N M ,` in Standard, `F1–F8` in Classic) with **POLY** (64 voices) & **MONO** retrigger modes, per-pad volume & mute, live MyInstants browser with audition preview, and Funk Flex Bomb / Airhorn / Siren / Rewind / Scratch / Vine Boom defaults.
-- **OTA Beta Updates**: Built-in GitHub OTA updater (`ota/manifest.json` + GitHub Releases) with SHA-256 verification and atomic self-relaunch.
+## Play your first set
+
+1. **Install.** On an Apple silicon Mac running macOS 12 or later, open the DMG and drag Sanguine into Applications. The beta is ad hoc signed. macOS may ask you to approve it in Privacy & Security.
+2. **Load two tracks.** Choose Local Device or Import, then load a track on each deck. All four decks start empty. You can also import playlists, browse a local SoFTTSeek library or search YouTube.
+3. **Start both decks.** Click **Both** or press **Space** in the Standard layout. Move the crossfader between the two tracks. Select **3 + 4** to mix in a second pair.
+4. **Try a live edit.** On macOS 13 or later, choose **Stems → Prepare Stems** and tap **Drums** to take the beat out. Tap again to bring it back. The first preparation downloads a 79 MB model. Tracks must be fully loaded and eight minutes or shorter.
+5. **Record.** Press **REC** to start and stop. Find your mix in `~/Music/Sanguine-Recordings`.
+
+> **Hardware beta**
+> We tested MIDI with virtual devices and relative vinyl control with synthetic timecode. Physical controllers, mixers and cue outputs still need testing. [Check your setup](docs/BOOTH.md) before playing live.
+
+## Music sources
+
+| Source | How it works |
+| --- | --- |
+| Local files | Scan Music and Downloads or import files and folders. |
+| SoFTTSeek | Read the local library and follow changes in its download folders. |
+| YouTube | Search by title or paste a link. Playback depends on video availability, yt-dlp and FFmpeg. Compatible transfers can play while buffering. |
+| Playlists | Match imported track lists to readable files on your Mac. Subscription playback is unavailable. |
+
+Use audio you have permission to play and record. For optional YouTube tools, install [yt-dlp](https://github.com/yt-dlp/yt-dlp) and [FFmpeg](https://ffmpeg.org/) on your Mac.
 
 ## Playing a set
 
@@ -19,9 +36,11 @@ Native macOS ARM64 DJ console and live soundboard built in **Blood** + CoreAudio
 - Use **Sync** to follow a playing deck. A playing partner in the same pair takes priority. Pitch changes on the leader also adjust its followers.
 - Open **Studio → Cue** to choose stereo master, a DJ splitter or separate output pairs. Press **CUE** beside a track in the top strip for pre-fader monitoring. The transport cue button below the turntable still jumps to a cue point. See the [booth setup and testing guide](docs/BOOTH.md) for players, mixers, MIDI feedback and relative vinyl control.
 - Open **FX + Key** for echo, delay, reverb or flanger. Each deck can run one effect, applied to the full mix or a prepared stem. Choose the beat interval for timed effects. Key Shift spans ±12 semitones. Key Sync targets the reference deck’s Camelot number and preserves major or minor mode. Vinyl speed takes priority during timecode control.
-- Click **A**, **B**, **C** or **D** next to Pads. In FX Board, select a target pad and choose **File → Pad** to assign local audio. Each bank has separate volume and mute controls. Switching banks lets triggered sounds finish. Sanguine saves successful sample assignments in Application Support.
+- Click **A**, **B**, **C** or **D** next to Pads. In FX Board, select a target pad and choose **File → Pad** to assign local audio. Each bank has separate volume and mute controls. In **POLY**, press the same pad repeatedly to layer the sound. Up to 64 voices can play at once. Switching banks lets triggered sounds finish. Sanguine saves successful sample assignments in Application Support.
 
 ## Crates, sets and playlists
+
+**Suggested Mixes** ranks tracks by key, tempo and genre, including half-time and double-time matches.
 
 **Crates + Sets** opens editable smart crates and set history. Combine title, artist, genre, tempo range, key and source rules using all or any. Filters use the available track metadata. The app saves hot cues, main cue, grid edits and loop slots for local tracks. A set starts when the app launches or you choose New Set. History records one entry per load in each set after one second of audible master output. Headphone previews stay out of the history. Search the tracklist or export CSV.
 
@@ -57,12 +76,28 @@ In Standard, K sets a temporary cue on the right deck. During loop editing or pl
 3. Choose each input in Studio → Hardware. Pick an action, click Learn, then press a pad or move a control. Repeat for each device. Marked inputs remain active. Select Disconnect all to stop them. Hardware sends MIDI notes, CC or pitch bend. Values use 7-bit resolution. Jog actions support relative and center-64 encoders.
 4. Select the master output and monitor the first stereo pair at low volume. Check all four decks, pad retriggering and levels before a set.
 
-## Build & Install
-```bash
-blood check && blood test && sh build_app.sh
-cp -R ./Sanguine.app /Applications/Sanguine.app
-xattr -cr /Applications/Sanguine.app
+## Build from source
+
+Use an Apple silicon Mac, Xcode Command Line Tools and [Blood](https://github.com/anomalyco/blood) (tested with 0.0.21). The build targets macOS 12 or later.
+
+```sh
+git clone https://github.com/AWD-tech/sanguine.git
+cd sanguine
+blood check
+blood test
+sh build_app.sh
+open ./Sanguine.app
 ```
+
+Quit any other copy before opening the local build. The build script signs the app locally and includes yt-dlp if it is executable at `~/.local/bin/yt-dlp`.
+
+| Area | Start here |
+| --- | --- |
+| Blood interface, state and shortcuts | [main.blood](main.blood), [ui_draw.blood](ui_draw.blood), [state.blood](state.blood), [controls.blood](controls.blood) |
+| Native audio and hardware | [ffi.blood](ffi.blood), [engine](csrc/dj_engine.c), [routing](csrc/booth.h) |
+| Track matching and stems | [suggest.blood](suggest.blood), [Core ML separation](csrc/stems.m) |
+
+Sanguine is an independent project. [Anomaly](https://github.com/anomalyco) develops Blood. On-device separation uses [HTDemucs](assets/Demucs-LICENSE.txt) with [Core ML models from John Rocky](https://github.com/john-rocky/CoreML-Models/releases/tag/demucs-v1).
 
 ## Regression tests
 
@@ -85,9 +120,3 @@ After building, run `sh tests/fullscreen.sh` in a logged-in Mac session. The tes
 ## Updating from v0.2.3
 
 The update checker shipped in v0.2.3 cannot read the feed. Install the [latest release](https://github.com/AWD-tech/sanguine/releases/latest) manually once to restore in-app updates.
-
-## Push an OTA Beta Update to Testers
-```bash
-chmod +x scripts/push_ota_beta.sh
-./scripts/push_ota_beta.sh 0.2.1 "Release notes here"
-```

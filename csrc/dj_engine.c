@@ -11,6 +11,7 @@
 #include <mach-o/dyld.h>
 #include <math.h>
 #include <pthread.h>
+#include <pwd.h>
 #include <signal.h>
 #include <spawn.h>
 #include <crt_externs.h>
@@ -3168,7 +3169,7 @@ static void add_ss_extra_dir(const char *p) {
 
 static void detect_softtseek_dir(void) {
     const char *home = getenv("HOME");
-    if (!home) home = "/Users/admin";
+    if (!home || !*home) return;
     snprintf(G.softtseek_dir, sizeof(G.softtseek_dir), "%s/Downloads/SoFTTSeek/Audio", home);
     snprintf(G.softtseek_root_dir, sizeof(G.softtseek_root_dir), "%s/Downloads/SoFTTSeek", home);
     G.ss_extra_count = 0;
@@ -3208,7 +3209,7 @@ static void detect_softtseek_dir(void) {
 
 static void sync_library_once(bool refresh_db) {
     const char *home = getenv("HOME");
-    if (!home) home = "/Users/admin";
+    if (!home || !*home) return;
     if (refresh_db) detect_softtseek_dir();
     atomic_store_explicit(&G.softtseek_status, check_softtseek_live_status(home), memory_order_relaxed);
     prune_missing_library_entries();
@@ -3242,7 +3243,7 @@ static void fs_events_callback(ConstFSEventStreamRef streamRef, void *clientCall
 static void *fs_events_worker(void *arg) {
     (void)arg;
     const char *home = getenv("HOME");
-    if (!home) home = "/Users/admin";
+    if (!home || !*home) return NULL;
     char ss_sup[DJ_STR_PATH], music_dir[DJ_STR_PATH], dl_dir[DJ_STR_PATH];
     snprintf(ss_sup, sizeof(ss_sup), "%s/Library/Application Support/SoFTTSeek", home);
     snprintf(music_dir, sizeof(music_dir), "%s/Music", home);
@@ -3584,8 +3585,6 @@ static void match_spotify_local_paths(SpotifyEntry *items, int cnt) {
 
 static void *spotify_sync_worker(void *arg) {
     char *url_arg = (char *)arg;
-    const char *home = getenv("HOME");
-    if (!home) home = "/Users/admin";
     char url_file[DJ_STR_PATH];
     snprintf(url_file, sizeof(url_file), "%s/spotify_url.txt", G.cache_dir);
 
@@ -3732,6 +3731,15 @@ static void find_exec_bin(const char *cands[], char *dst, size_t cap, const char
 /* -------------------- Public C FFI API for Blood -------------------- */
 int32_t dj_init(void) {
     if (G_inited) return 1;
+    // Finder and test harnesses may provide different homes. Resolve a missing
+    // one once before any library workers or native panels read it.
+    const char *initial_home = getenv("HOME");
+    if (!initial_home || !*initial_home) {
+        struct passwd entry, *account = NULL;
+        char buf[16384];
+        if (getpwuid_r(getuid(), &entry, buf, sizeof(buf), &account) || !account ||
+            !account->pw_dir || !*account->pw_dir || setenv("HOME", account->pw_dir, 1)) return 0;
+    }
     memset(&G, 0, sizeof(G));
 
     pthread_mutexattr_t mattr;
@@ -3746,7 +3754,6 @@ int32_t dj_init(void) {
     pthread_cond_init(&G.watch_cv, NULL);
 
     const char *home = getenv("HOME");
-    if (!home) home = "/Users/admin";
 
     /* Ensure Homebrew/local tools are resolvable when launched from /Applications/Sanguine.app (Finder sets minimal PATH) */
     const char *cur_path = getenv("PATH");
