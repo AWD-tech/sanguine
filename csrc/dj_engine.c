@@ -29,7 +29,7 @@
 #include "stems.h"
 #include "fx_api.h"
 
-#define DJ_APP_VERSION "0.5.0"
+#define DJ_APP_VERSION "0.5.1"
 #define DJ_ENV_BLOCK 64
 #define DJ_MAX_SPOTIFY 256
 #define DJ_OTA_MANIFEST_URL "https://raw.githubusercontent.com/AWD-tech/sanguine/main/ota/manifest.json"

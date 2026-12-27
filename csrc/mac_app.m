@@ -79,7 +79,8 @@ static BOOL runTool(NSString *path, NSArray<NSString *> *arguments) {
     return task.terminationStatus == 0;
 }
 
-// Keep the old bundle until the verified replacement is in place and launched.
+// Keep the outer directory intact. Dock bookmarks refer to its file ID,
+// even when an entirely different bundle is put back at the same path.
 const char *dj_install_update(const char *url, const char *version, const char *sha) {
     @autoreleasepool {
         NSURL *app = NSBundle.mainBundle.bundleURL;
@@ -99,6 +100,7 @@ const char *dj_install_update(const char *url, const char *version, const char *
         if (!stage) return "Cannot stage update on this disk";
         NSURL *archive = [stage URLByAppendingPathComponent:@"update.zip"];
         NSURL *candidate = [stage URLByAppendingPathComponent:@"Sanguine.app"];
+        BOOL handedOff = NO;
         @try {
             if (![zip writeToURL:archive atomically:YES] ||
                 !runTool(@"/usr/bin/ditto", @[@"-xk", archive.path, stage.path]))
@@ -109,16 +111,36 @@ const char *dj_install_update(const char *url, const char *version, const char *
                 ![fm isExecutableFileAtPath:bundle.executablePath] ||
                 !runTool(@"/usr/bin/codesign", @[@"--verify", @"--deep", @"--strict", candidate.path]))
                 return "OTA app verification failed";
-            if (renamex_np(candidate.fileSystemRepresentation, app.fileSystemRepresentation, RENAME_SWAP))
+            NSURL *installed = [app URLByAppendingPathComponent:@"Contents"];
+            NSURL *incoming = [candidate URLByAppendingPathComponent:@"Contents"];
+            NSURL *helper = [stage URLByAppendingPathComponent:@"SanguineRelaunch"];
+            NSURL *source = [installed URLByAppendingPathComponent:@"Helpers/SanguineRelaunch"];
+            if (![fm copyItemAtURL:source toURL:helper error:nil])
+                return "Cannot prepare Sanguine relaunch";
+            [fm removeItemAtURL:archive error:nil];
+
+            NSTask *task = [NSTask new];
+            task.executableURL = helper;
+            NSNumber *oldID = [fm attributesOfItemAtPath:installed.path error:nil][NSFileSystemFileNumber];
+            NSNumber *newID = [fm attributesOfItemAtPath:incoming.path error:nil][NSFileSystemFileNumber];
+            if (!oldID || !newID) return "Cannot identify update folders";
+            task.arguments = @[@(getpid()).stringValue, app.path, oldID.stringValue, newID.stringValue];
+            if (renamex_np(incoming.fileSystemRepresentation, installed.fileSystemRepresentation, RENAME_SWAP))
                 return "Cannot replace Sanguine here. Check folder permissions.";
-            if (!runTool(@"/usr/bin/open", @[@"-n", app.path])) {
-                if (renamex_np(candidate.fileSystemRepresentation, app.fileSystemRepresentation, RENAME_SWAP))
-                    return "Update installed. Reopen Sanguine manually.";
-                return "Relaunch failed. Previous version restored.";
+            // Verify the assembled app too, before giving the helper ownership
+            // of the previous Contents and exiting the current process.
+            if (!runTool(@"/usr/bin/codesign", @[@"--verify", @"--deep", @"--strict", app.path]) ||
+                ![task launchAndReturnError:nil]) {
+                if (renamex_np(incoming.fileSystemRepresentation, installed.fileSystemRepresentation, RENAME_SWAP)) {
+                    handedOff = YES; // Preserve the backup for manual recovery.
+                    return "Update failed. Previous version kept in staging.";
+                }
+                return "Update failed. Previous version restored.";
             }
+            handedOff = YES;
             return NULL;
         } @finally {
-            [fm removeItemAtURL:stage error:nil];
+            if (!handedOff) [fm removeItemAtURL:stage error:nil];
         }
     }
 }

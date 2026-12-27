@@ -12,6 +12,7 @@ APP_DIR="./Sanguine.app"
 rm -rf "$APP_DIR"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources" "$APP_DIR/Contents/Helpers"
 
+clang -arch arm64 -O2 -fobjc-arc -framework Foundation csrc/relaunch.m -o "$APP_DIR/Contents/Helpers/SanguineRelaunch"
 cp ./blood-dj "$APP_DIR/Contents/MacOS/Sanguine"
 cp assets/MusicSelection.js assets/Demucs-LICENSE.txt "$APP_DIR/Contents/Resources/"
 chmod +x "$APP_DIR/Contents/MacOS/Sanguine"
@@ -45,9 +46,9 @@ cat > "$APP_DIR/Contents/Info.plist" << 'EOF'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.5.0</string>
+    <string>0.5.1</string>
     <key>CFBundleVersion</key>
-    <string>13</string>
+    <string>14</string>
     <key>LSArchitecturePriority</key>
     <array>
         <string>arm64</string>
@@ -68,6 +69,7 @@ xattr -cr "$APP_DIR" 2>/dev/null || true
 if [ -x "$APP_DIR/Contents/Helpers/yt-dlp" ]; then
     codesign --force --sign - "$APP_DIR/Contents/Helpers/yt-dlp"
 fi
+codesign --force --sign - "$APP_DIR/Contents/Helpers/SanguineRelaunch"
 codesign --force --deep --sign - "$APP_DIR"
 codesign --verify --deep --strict "$APP_DIR"
 

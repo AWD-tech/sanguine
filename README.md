@@ -76,6 +76,8 @@ Run `sh tests/stems.sh` to test the actual Core ML model on a synthetic stereo t
 
 Additional offline tests include `sh tests/booth.sh` for cue routing and synthetic timecode, `sh tests/fx.sh` for effects, stems and key shifts, `sh tests/catalog.sh` for playlist imports and sampler storage, and `sh tests/library.sh` for marker persistence, smart crates and history. Set `SANGUINE_LIBRARY_UI=1` for the library window test.
 
+Run `sh tests/ota.sh` in a logged-in Mac session for two consecutive updates, invalid downloads, rollback and relaunch checks. Starting with v0.5.1, updates keep the app folder in place so Dock bookmarks stay valid. The previous process exits before the new one opens. An update **from** v0.5.0 or earlier still uses the old updater. If a duplicate remains in Recents, drag the inactive icon out of the Dock until Remove appears, then release it.
+
 ### Fullscreen
 
 After building, run `sh tests/fullscreen.sh` in a logged-in Mac session. The test opens a separate instance with a temporary music library, enters fullscreen twice, and checks the visible selection after clicking Timeline, FX Board, and Scope. It also verifies that the window toolbar returns on exit.
