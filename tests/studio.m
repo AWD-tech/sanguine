@@ -17,7 +17,7 @@ int main(void) {
         assert([keys[chord(40,Shift)][0] isEqual:@"in"]);
         assert([keys[chord(40,0)][0] isEqual:@"cueIn"]);
         assert([keys[chord(29,Option|Command)][2] intValue]==16);
-        assert(dj_target_names().count==73);
+        assert(dj_target_names().count==89);
         assert([mixerKeys[chord(36,0)][0] isEqual:@"play"]);
         assert([mixerKeys[chord(47,Option)][0] isEqual:@"kill"]);
         assert([mixerKeys[chord(42,0)][2] intValue]==1);
@@ -71,6 +71,11 @@ int main(void) {
         deliver(right,0x20e00101);
         deliver(right,0x20e00040);
         assert([events.lastObject[0] isEqual:@"faderMain"] && [events.lastObject[2] intValue]==64);
+        dj_learn(85);
+        deliver(right,0x2090407f);
+        deliver(right,0x20804000);
+        deliver(right,0x2090407f);
+        assert([events.lastObject[0] isEqual:@"stem"] && [events.lastObject[1] intValue]==1 && [events.lastObject[2] intValue]==4);
         MIDIEndpointDispose(right);
         [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:.4]];
         assert(connected.count==1 && [dj_midi_id() isEqual:item[2]]);

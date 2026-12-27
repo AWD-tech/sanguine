@@ -13,6 +13,12 @@ Native macOS ARM64 DJ console and live soundboard built in **Blood** + CoreAudio
 - **MyInstants 3D Soundboard**: 8 arcade pads (`Z X C V B N M ,` in Standard, `F1–F8` in Classic) with **POLY** (64 voices) & **MONO** retrigger modes, per-pad volume & mute, live MyInstants browser with audition preview, and Funk Flex Bomb / Airhorn / Siren / Rewind / Scratch / Vine Boom defaults.
 - **OTA Beta Updates**: Built-in GitHub OTA updater (`ota/manifest.json` + GitHub Releases) with SHA-256 verification and atomic self-relaunch.
 
+## Stems
+
+Load a track and select **Stems → Prepare Stems** on either deck. Preparation runs in the background, one deck at a time. Prepare before a live mix. Once ready, tap **Vocal**, **Melody**, **Bass** or **Drums** to mute or restore each part. An × marks a muted part. **Acapella** isolates vocals, **Inst** removes them and **All** restores the original audio. Changing back to Hot Cues keeps the mix. A dot beside Stems shows that a part is muted. Studio → Hardware lets you learn the same actions on MIDI pads.
+
+On macOS 13 or later, the first use downloads a checksum-verified 79 MB [HTDemucs model](https://github.com/john-rocky/CoreML-Models/releases/tag/demucs-v1) into the local cache. Processing stays on the Mac. The model is cached between sessions. Prepared audio stays in memory for the loaded track, and a duplicated deck shares it with independent mutes. This beta limits stem preparation to fully loaded tracks up to eight minutes to bound memory use. Melody includes all remaining instruments. Separation may leave some bleed.
+
 ## Studio
 
 Open **Studio** in the top bar to personalize Sanguine, map hardware, or see the keys.
@@ -51,6 +57,8 @@ Run `blood check && blood test` to check the UI and mixing logic. Run `sh tests/
 Run `sh tests/buffering.sh` with FFmpeg installed to check early playback, cue preservation and cached loading using a synthetic, stalled transfer. After building, run `sh tests/decks.sh` to verify startup and manual loading in a temporary library.
 
 Run `sh tests/studio.sh` to exercise two virtual CoreMIDI sources, simultaneous mappings, disconnects and skin validation. After building, run `sh tests/keyboard.sh` in a logged-in Mac session to verify shortcuts in both layouts and search focus with silent local files.
+
+Run `sh tests/stems.sh` to test the actual Core ML model on a synthetic stereo tone across segment boundaries. The first run needs internet access to download the model. The offline engine suite covers all 16 mute combinations.
 
 ### Fullscreen
 

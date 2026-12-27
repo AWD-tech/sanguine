@@ -25,8 +25,10 @@
 #include <time.h>
 #include <unistd.h>
 #include "youtube.h"
+#include <dispatch/dispatch.h>
+#include "stems.h"
 
-#define DJ_APP_VERSION "0.3.1"
+#define DJ_APP_VERSION "0.4.0"
 #define DJ_ENV_BLOCK 64
 #define DJ_MAX_SPOTIFY 256
 #define DJ_OTA_MANIFEST_URL "https://raw.githubusercontent.com/AWD-tech/sanguine/main/ota/manifest.json"
@@ -290,6 +292,8 @@ static inline void sample_hermite_stereo(const float *p, uint64_t frames, double
 typedef struct AudioTrackBuf {
     struct AudioTrackBuf *owner;
     _Atomic int32_t refcount;
+    float *parts[3];
+    int stem_status;
     float *pcm;
     uint64_t frames;
     uint64_t generation;
@@ -327,6 +331,7 @@ static void track_buf_release(AudioTrackBuf *tb) {
         else {
             free(tb->env_pk64);
             free(tb->env_sq64);
+            for (int i=0; i<3; i++) free(tb->parts[i]);
             free(tb->pcm);
         }
         free(tb);
@@ -334,6 +339,8 @@ static void track_buf_release(AudioTrackBuf *tb) {
 }
 
 typedef struct {
+    int stem_mask;
+    float stem_mute[4];
     bool reverse, censor, rolling, loop_edit;
     double slip, roll_start, roll_end;
     float bend;
@@ -398,6 +405,7 @@ typedef struct {
     char load_status[DJ_STR_SHORT];
 
     /* Wait-free atomic UI read mirrors (updated inside audio_mu & setters) */
+    _Atomic int a_stem_status, a_stem_mask;
     _Atomic bool a_playing;
     _Atomic bool a_loading;
     _Atomic bool a_has_track;
@@ -601,6 +609,7 @@ typedef struct {
 } EngineState;
 
 static EngineState G;
+#include "stem_mixer.h"
 static bool G_inited = false;
 // One reversible load without copying the underlying audio.
 static struct {
@@ -694,6 +703,7 @@ static inline void begin_deck_xfade(Deck *d, double new_pos) {
 
 /* Sync wait-free atomic UI mirrors after audio/control state updates */
 static inline void sync_deck_atomics(Deck *d) {
+    sync_stems(d);
     atomic_store_explicit(&d->a_playing, d->playing, memory_order_relaxed);
     atomic_store_explicit(&d->a_loading, d->loading, memory_order_relaxed);
     atomic_store_explicit(&d->a_has_track, d->active != NULL, memory_order_relaxed);
@@ -2324,6 +2334,8 @@ static OSStatus audio_render_cb(void *inRefCon, AudioUnitRenderActionFlags *ioAc
                 if (rate > 0.0) rate = 0.0;
             }
 
+            AudioTrackBuf *mix = stem_owner(d->active);
+            if (mix->parts[0]) fade_stems(d);
             const float *p = d->active->pcm;
             uint64_t frames = d->active->frames;
             float l = 0.0f, r = 0.0f;
@@ -2356,8 +2368,8 @@ static OSStatus audio_render_cb(void *inRefCon, AudioUnitRenderActionFlags *ioAc
                 float wa = 0.5f - 0.5f * cosf((float)(2.0 * PI_D * pa));
                 float wb = 0.5f - 0.5f * cosf((float)(2.0 * PI_D * pb));
                 float la, ra, lb, rb;
-                sample_hermite_stereo(p, frames, d->kl_read_a, &la, &ra);
-                sample_hermite_stereo(p, frames, d->kl_read_b, &lb, &rb);
+                sample_mix(d, mix, d->kl_read_a, &la, &ra);
+                sample_mix(d, mix, d->kl_read_b, &lb, &rb);
                 float r_blend = 0.5f * (d->kl_corr_a + d->kl_corr_b);
                 float pnorm = 1.0f / sqrtf(fmaxf(0.32f, wa * wa + wb * wb + 2.0f * r_blend * wa * wb));
                 l = (la * wa + lb * wb) * pnorm;
@@ -2376,12 +2388,12 @@ static OSStatus audio_render_cb(void *inRefCon, AudioUnitRenderActionFlags *ioAc
                 }
             } else {
                 d->kl_inited = false;
-                sample_hermite_stereo(p, frames, d->pos, &l, &r);
+                sample_mix(d, mix, d->pos, &l, &r);
             }
 
             if (d->xfade_rem > 0) {
                 float ol, or_;
-                sample_hermite_stereo(p, frames, d->xfade_pos, &ol, &or_);
+                sample_mix(d, mix, d->xfade_pos, &ol, &or_);
                 float t = (float)d->xfade_rem / 240.0f;
                 l = l * (1.0f - t) + ol * t;
                 r = r * (1.0f - t) + or_ * t;

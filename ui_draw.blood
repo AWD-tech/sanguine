@@ -1204,6 +1204,62 @@ priv fn draw_crossfader(skin: Skin, xf: f32, xf_curve: i32, compact: bool, mut v
     }
 }
 
+priv fn stem_button(skin: Skin, key: str, label: str, bg: ui.Color, action: Msg, mut v: ui.View<Msg>) {
+    let hover = row_hover(bg, skin.btn_hover)
+    let st = v.style(ui.Style {}.with_bg(bg).with_hover_bg(hover).with_radius(3.0 * skin.radius).with_color(readable(skin.text, bg)).with_hover_color(readable(skin.text, hover)).with_font(ui.Font.sized(9.5, ui.FACE_BOLD)))
+    v.row(key, ui.Box { style: st, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.on_click(action.clone())
+        v.text("label", label, st)
+    }
+}
+
+priv fn draw_stems(skin: Skin, deck: i32, d: DeckUi, mut v: ui.View<Msg>) {
+    let n = d.stem_status
+    let mask = d.stem_mask
+    v.col("stem-bank", ui.Box { w: .Fill, h: .Fixed { pt: 68.0 }, align: .Center, justify: .Center, gap: 3.0 }) { mut v =>
+        if n == 100 {
+            let labels = ["Vocal", "Melody", "Bass", "Drums"]
+            let colors = [skin.pad1, skin.pad2, skin.pad3, skin.pad4]
+            let bits: [i32; 4] = [1, 2, 4, 8]
+            for row in 0..2 {
+                v.row("parts-${row}", ui.Box { w: .Fill, h: .Fill, gap: 3.0 }) { mut v =>
+                    for col in 0..2 {
+                        let i = row * 2 + col
+                        let off = (mask / bits[i]) % 2 == 1
+                        let label = labels[i]
+                        stem_button(skin, "part-${i}", if off { "× ${label}" } else { label }, if off { skin.well_bg } else { colors[i] }, Msg.Stem { deck, action: i.to_i32() + 1 }, mut v)
+                    }
+                }
+            }
+            v.row("presets", ui.Box { w: .Fill, h: .Fill, gap: 3.0 }) { mut v =>
+                stem_button(skin, "acapella", "Acapella", if mask == 14 { skin.serato_blue } else { skin.btn }, Msg.Stem { deck, action: 5 }, mut v)
+                stem_button(skin, "inst", "Inst", if mask == 1 { skin.serato_blue } else { skin.btn }, Msg.Stem { deck, action: 6 }, mut v)
+                stem_button(skin, "all", "All", if mask == 0 { skin.serato_blue } else { skin.btn }, Msg.Stem { deck, action: 7 }, mut v)
+            }
+        } else {
+            let hint = if d.loading { "Loading track…" }
+                else if !d.has_track { "Load a track first" }
+                else if n == -5 { "Requires macOS 13+" }
+                else if n == -4 { "8 minute track limit" }
+                else if n == -3 { "Check free memory" }
+                else if n == -2 { "Separation failed" }
+                else if n == -1 { "Download failed" }
+                else if n == 101 { "Getting model · 79 MB" }
+                else if n == 102 { "Starting model…" }
+                else if n == 103 { "Waiting for other deck" }
+                else if n > 0 { "Separating · ${n}%" }
+                else { "First use · 79 MB" }
+            let info = v.style(ui.Style {}.with_color(readable(skin.text_dim, skin.mixer_bg)).with_font(ui.Font.sized(10.0, ui.FACE_MEDIUM)))
+            v.text("info", hint, info)
+            if d.has_track && !d.loading && n <= 0 && n > -4 {
+                v.row("start", ui.Box { w: .Fill, h: .Fixed { pt: 30.0 } }) { mut v =>
+                    stem_button(skin, "prepare", if n == 0 { "Prepare Stems" } else { "Retry" }, skin.serato_blue, Msg.Stem { deck, action: 0 }, mut v)
+                }
+            }
+        }
+    }
+}
+
 // FULL 8-PAD (2x4) SERATO HOT CUE BANK (Responsive 165pt / 136pt compact, 8-Color Palette!)
 priv fn draw_serato_hot_cues(skin: Skin, deck_idx: i32, d: DeckUi, compact: bool, mut v: ui.View<Msg>) {
     let tag = if deck_idx == 0 { "A" } else { "B" }
@@ -1212,9 +1268,14 @@ priv fn draw_serato_hot_cues(skin: Skin, deck_idx: i32, d: DeckUi, compact: bool
     let pad_cols = [skin.pad1, skin.pad2, skin.pad3, skin.pad4, skin.pad5, skin.pad6, skin.pad7, skin.pad8]
 
     v.col("hc-${tag}", ui.Box { w: .Fixed { pt: bank_w }, h: .Fill, align: .Center, justify: .SpaceBetween, gap: 2.0 }) { mut v =>
-        let hl = v.style(ui.Style {}.with_color(readable(skin.text_dim, skin.mixer_bg)).with_font(ui.Font.sized(9.0, ui.FACE_SEMIBOLD)))
-        v.text("hcl-${tag}", "HOT CUES (1–8)", hl)
-
+        v.row("modes-${tag}", ui.Box { w: .Fill, h: .Fixed { pt: 17.0 }, gap: 3.0 }) { mut v =>
+            stem_button(skin, "cues", "Hot Cues", if d.show_stems { skin.well_bg } else { skin.btn_hover }, Msg.PadMode { deck: deck_idx, stems: false }, mut v)
+            stem_button(skin, "stems", if d.stem_mask != 0 { "Stems •" } else { "Stems" }, if d.show_stems || d.stem_mask != 0 { skin.serato_blue } else { skin.well_bg }, Msg.PadMode { deck: deck_idx, stems: true }, mut v)
+        }
+        if d.show_stems {
+            draw_stems(skin, deck_idx, d, mut v)
+            return
+        }
         v.col("hcg-${tag}", ui.Box { w: .Fill, h: .Fixed { pt: 68.0 }, align: .Center, justify: .SpaceBetween, gap: 3.0 }) { mut v =>
             for row_i in 0..2 {
                 v.row("hcr-${tag}-${row_i}", ui.Box { w: .Fill, h: .Fixed { pt: 32.5 }, align: .Center, justify: .SpaceBetween, gap: if compact { 2.5 } else { 3.0 } }) { mut v =>

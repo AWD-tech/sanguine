@@ -136,6 +136,37 @@ static void render_block(void) {
     CHECK(audio_render_cb(NULL,NULL,NULL,0,512,&list)==noErr);
 }
 
+static void stems(AudioTrackBuf *track, Deck *left, Deck *right) {
+    // Distinct constant stereo sources exercise every possible mix, including
+    // exact bypass, silence and the residual melody. No model or network needed.
+    for (int i=0;i<3;i++) track->parts[i]=calloc(track->frames*2,sizeof(float));
+    for (int i=0;i<16;i++) {
+        float value=(i%2 ? -1.f : 1.f)/32;
+        track->pcm[i]=15*value;
+        track->parts[0][i]=value;
+        track->parts[1][i]=4*value;
+        track->parts[2][i]=8*value;
+    }
+    track->stem_status=100;
+    for(int mask=0;mask<16;mask++) {
+        dj_stem_action(0,7);
+        for(int j=0;j<4;j++) if(mask & (1<<j)) dj_stem_action(0,j+1);
+        for(int j=0;j<250;j++) fade_stems(left);
+        CHECK(dj_stem_mask(0)==mask && !dj_stem_mask(1));
+        float l,r;
+        sample_mix(left,track,2.5,&l,&r);
+        CHECK(l==(15-mask)/32.f && r==-l);
+        sample_mix(right,stem_owner(right->active),2.5,&l,&r);
+        CHECK(l==15/32.f && r==-l);
+    }
+    dj_stem_action(0,5);
+    CHECK(dj_stem_mask(0)==14);
+    dj_stem_action(0,6);
+    CHECK(dj_stem_mask(0)==1);
+    dj_stem_action(0,6);
+    CHECK(!dj_stem_mask(0));
+}
+
 static void performance(void) {
     CHECK(!dj_play_both());
     AudioTrackBuf *track=calloc(1,sizeof *track);
@@ -149,6 +180,7 @@ static void performance(void) {
     CHECK(dj_replace_deck(1,1,1)==1);
     Deck *left=&G.decks[0],*right=&G.decks[1];
     CHECK(right->active!=track && right->active->pcm==track->pcm);
+    stems(track,left,right);
     right->active->bpm=90;
     CHECK(track->bpm==120);
     CHECK(dj_play_both()==1);

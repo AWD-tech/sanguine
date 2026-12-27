@@ -157,6 +157,7 @@ priv fn library_input(mut s: AppState, op: str, val: i32) needs { DjNative } {
 pub fn process_input(mut s: AppState, op: str, d: i32, val: i32, mut cmds: ui.Cmds<Msg>) needs { DjNative, ui.desktop.Host } {
     let unit = val.to_f32() / 127.0
     if op == "both" { handle_msg(mut s, Msg.PlayBoth, mut cmds) }
+    else if op == "stem" { handle_msg(mut s, Msg.Stem { deck: d, action: val }, mut cmds) }
     else if op == "decks" {
         s.library_large = false
         handle_msg(mut s, Msg.SelectViewMode { mode: if s.view_mode == ViewMode.Scope { ViewMode.Timeline } else { ViewMode.Scope } }, mut cmds)

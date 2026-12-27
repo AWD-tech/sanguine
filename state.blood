@@ -30,6 +30,9 @@ pub struct DragTrack {
 }
 
 pub struct DeckUi {
+    pub show_stems: bool = false
+    pub stem_status: i32 = 0
+    pub stem_mask: i32 = 0
     pub playing: bool = false
     pub loading: bool = false
     pub load_status: str = ""
@@ -132,6 +135,8 @@ pub enum Msg {
     // Deck Transport, Scrubbing, Transients & Grid
     TogglePlay { deck: i32 }
     Cue { deck: i32 }
+    PadMode { deck: i32, stems: bool }
+    Stem { deck: i32, action: i32 }
     HotCue { deck: i32, slot: i32, clear: bool }
     ScrubBegin { deck: i32 }
     ScrubOffset { deck: i32, delta_sec: f32 }
@@ -362,7 +367,7 @@ pub struct AppState {
     pub shot_taken: bool = false
 
     // OTA Beta Auto-Updater State
-    pub app_version: str = "0.3.1"
+    pub app_version: str = "0.4.0"
     pub ota_state: i32 = 0
     pub ota_latest_ver: str = ""
     pub ota_status: str = ""
@@ -559,6 +564,8 @@ priv fn step_vu_peak(cur: f32, peak: f32, hold: u16) -> (f32, u16) {
 priv fn poll_deck(d: i32, mut ui_d: DeckUi, slow: bool) needs { DjNative } {
     let was_loading = ui_d.loading
     let prev_wave = ui_d.wave_gen
+    ui_d.stem_status = DjNative.dj_stem_status(d)
+    ui_d.stem_mask = DjNative.dj_stem_mask(d)
     ui_d.playing = DjNative.dj_deck_is_playing(d) != 0
     ui_d.loading = DjNative.dj_deck_is_loading(d) != 0
     ui_d.has_track = DjNative.dj_deck_has_track(d) != 0
@@ -1228,6 +1235,14 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
         }
         Msg.Cue { deck } => {
             DjNative.dj_deck_cue(deck)
+            poll_deck(deck, mut if deck == 0 { s.deck_a } else { s.deck_b }, false)
+        }
+        Msg.PadMode { deck, stems } => {
+            if deck == 0 { s.deck_a.show_stems = stems } else { s.deck_b.show_stems = stems }
+        }
+        Msg.Stem { deck, action } => {
+            if deck == 0 { s.deck_a.show_stems = true } else { s.deck_b.show_stems = true }
+            DjNative.dj_stem_action(deck, action)
             poll_deck(deck, mut if deck == 0 { s.deck_a } else { s.deck_b }, false)
         }
         Msg.HotCue { deck, slot, clear } => {

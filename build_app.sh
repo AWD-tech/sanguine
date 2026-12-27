@@ -13,6 +13,7 @@ rm -rf "$APP_DIR"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources" "$APP_DIR/Contents/Helpers"
 
 cp ./blood-dj "$APP_DIR/Contents/MacOS/Sanguine"
+cp assets/Demucs-LICENSE.txt "$APP_DIR/Contents/Resources/"
 chmod +x "$APP_DIR/Contents/MacOS/Sanguine"
 if [ -f ./assets/AppIcon.icns ]; then
     cp ./assets/AppIcon.icns "$APP_DIR/Contents/Resources/AppIcon.icns"
@@ -44,9 +45,9 @@ cat > "$APP_DIR/Contents/Info.plist" << 'EOF'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.3.1</string>
+    <string>0.4.0</string>
     <key>CFBundleVersion</key>
-    <string>11</string>
+    <string>12</string>
     <key>LSArchitecturePriority</key>
     <array>
         <string>arm64</string>

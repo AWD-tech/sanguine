@@ -1,6 +1,9 @@
 namespace blood_dj
 
 extern service DjNative {
+    fn dj_stem_status(deck: i32) -> i32 = "dj_stem_status"
+    fn dj_stem_mask(deck: i32) -> i32 = "dj_stem_mask"
+    fn dj_stem_action(deck: i32, action: i32) = "dj_stem_action"
     fn dj_start_controls() = "dj_start_controls"
     fn dj_set_typing(on: i32) = "dj_set_typing"
     fn dj_show_studio() = "dj_show_studio"

@@ -291,6 +291,9 @@ static void createTargets(void) {
         addTarget([NSString stringWithFormat:@"Deck %d · Loop in",d+1],@"in",d,0);
         addTarget([NSString stringWithFormat:@"Deck %d · Loop out",d+1],@"out",d,0);
     }
+    NSArray *stems=@[@"Prepare",@"Vocal",@"Melody",@"Bass",@"Drums",@"Acapella",@"Instrumental",@"Full mix"];
+    for(int d=0;d<2;d++) for(int i=0;i<stems.count;i++)
+        addTarget([NSString stringWithFormat:@"Deck %d · Stems · %@",d+1,stems[i]],@"stem",d,i);
 }
 NSArray *dj_target_names(void) {
     NSMutableArray *names=[NSMutableArray new];
