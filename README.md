@@ -25,7 +25,7 @@ Open **Studio** in the top bar to personalize Sanguine, map hardware, or see the
 
 - **Skins** includes Ultraviolet, Acid Lime, Tangerine, Bubblegum, Glacier and the original console. Customize 45 colors, your display name, corners and the library font. Export a JSON skin to share it. Text contrast adapts to each surface, including BPM and remaining time on the platters.
 - **Keys** defaults to the standard DJ Pro layout. W and S control the decks separately. Space starts or pauses both loaded decks together. Switch to the Play layout for laptop mixing or choose Classic for the previous shortcuts.
-- **Hardware** lets you connect multiple MIDI inputs, learn 73 actions and select one stereo master output. See Booth setup for CDJ and DJM tips. Mappings save per device. Testing used virtual MIDI inputs. Check your own equipment before going live. Proprietary HID, DVS, separate cue outputs and hardware displays are unsupported.
+- **Hardware** lets you connect multiple MIDI inputs, learn 89 actions and select one stereo master output. See Booth setup for CDJ and DJM tips. Mappings save per device. Testing used virtual MIDI inputs. Check your own equipment before going live. Proprietary HID, DVS, separate cue outputs and hardware displays are unsupported.
 - Prepare, hidden tracks, loop slots and recorded cue sequences last for the session. Moving original files to the Mac Trash requires confirmation.
 
 Finish recording and stop playback before installing. Existing users can click the version in the footer to check for updates. For a new install, download the Mac disk image and drag Sanguine into Applications.
