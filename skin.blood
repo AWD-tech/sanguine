@@ -187,3 +187,31 @@ test "Bubblegum platter BPM, pitch and countdown stay clear against turquoise" {
         assert ratio(lightness(fg), lightness(label)) >= 7.0
     }
 }
+
+// Choose whichever of black and white has the greater contrast. Image nodes
+// retain their texture on hover, so bound the fill when the skin flips polarity.
+pub fn dark_symbol(bg: ui.Color) -> bool {
+    lightness(bg) > 0.17913
+}
+
+pub fn control_hover(bg: ui.Color, proposed: ui.Color) -> ui.Color {
+    let ink = if dark_symbol(bg) { 0.0 } else { 1.0 }
+    if ratio(ink, lightness(proposed)) >= 4.5 { return proposed }
+    row_hover(bg, proposed)
+}
+
+test "control symbols contrast with the actual fill even on inverted hover and active colors" {
+    let pink = ui.Color.srgb(255, 212, 238, 1.0)
+    let aqua = ui.Color.srgb(84, 235, 237, 1.0)
+    let night = ui.Color.srgb(20, 23, 33, 1.0)
+    assert dark_symbol(pink) && dark_symbol(aqua) && !dark_symbol(night)
+    for i in 0..256 {
+        let b = i.to_u8()
+        let bg = ui.Color.srgb(b, b, b, 1.0)
+        let ink = if dark_symbol(bg) { 0.0 } else { 1.0 }
+        assert ratio(ink, lightness(bg)) >= 4.5
+        for hover in [night, pink, aqua] {
+            assert ratio(ink, lightness(control_hover(bg, hover))) >= 4.5
+        }
+    }
+}

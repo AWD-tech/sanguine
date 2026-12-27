@@ -553,10 +553,10 @@ priv fn draw_pitch_column(skin: Skin, deck_idx: i32, d: DeckUi, icons: IconAtlas
             if deck_idx == 1 {
                 v.col("p-in-B", ui.Box { w: .Fixed { pt: 24.0 }, h: .Fill, align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(0.0, 4.0) }) { mut v =>
                     let kl_bg = if d.key_lock { skin.serato_blue } else { skin.btn }
-                    let kl_st = v.style(ui.Style {}.with_bg(kl_bg).with_hover_bg(skin.serato_blue).with_border(1.0, if d.key_lock { skin.cyan } else { skin.border }).with_radius(3.0 * skin.radius).with_pad_all(3.0))
+                    let kl_st = v.style(ui.Style {}.with_bg(kl_bg).with_hover_bg(control_hover(kl_bg, skin.serato_blue)).with_border(1.0, if d.key_lock { skin.cyan } else { skin.border }).with_radius(3.0 * skin.radius).with_pad_all(3.0))
                     v.row("kl-B", ui.Box { style: kl_st, w: .Fixed { pt: 22.0 }, h: .Fixed { pt: 22.0 }, align: .Center, justify: .Center }) { mut v =>
                         v.on_click(Msg.ToggleKeyLock { deck: 1 })
-                        icon_img(mut v, "kl-ic-B", if d.key_lock { icons.key_lock } else { icons.key_lock_off }, 13.0)
+                        icon_img(mut v, "kl-ic-B", icons.key_lock.on_surface(kl_bg), 13.0)
                     }
                     v.col("pb-B", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 3.0 }) { mut v =>
                         let b_st = v.style(ui.Style {}.with_bg(skin.btn).with_hover_bg(skin.btn_hover).with_border(1.0, skin.border).with_radius(2.5 * skin.radius).with_color(readable(skin.text, skin.btn)).with_hover_color(readable(skin.text, skin.btn_hover)).with_pad_xy(5.0, 2.0).with_font(ui.Font.sized(11.0, ui.FACE_BOLD)))
@@ -628,10 +628,10 @@ priv fn draw_pitch_column(skin: Skin, deck_idx: i32, d: DeckUi, icons: IconAtlas
             if deck_idx == 0 {
                 v.col("p-in-A", ui.Box { w: .Fixed { pt: 24.0 }, h: .Fill, align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(0.0, 4.0) }) { mut v =>
                     let kl_bg = if d.key_lock { skin.serato_blue } else { skin.btn }
-                    let kl_st = v.style(ui.Style {}.with_bg(kl_bg).with_hover_bg(skin.serato_blue).with_border(1.0, if d.key_lock { skin.cyan } else { skin.border }).with_radius(3.0 * skin.radius).with_pad_all(3.0))
+                    let kl_st = v.style(ui.Style {}.with_bg(kl_bg).with_hover_bg(control_hover(kl_bg, skin.serato_blue)).with_border(1.0, if d.key_lock { skin.cyan } else { skin.border }).with_radius(3.0 * skin.radius).with_pad_all(3.0))
                     v.row("kl-A", ui.Box { style: kl_st, w: .Fixed { pt: 22.0 }, h: .Fixed { pt: 22.0 }, align: .Center, justify: .Center }) { mut v =>
                         v.on_click(Msg.ToggleKeyLock { deck: 0 })
-                        icon_img(mut v, "kl-ic-A", if d.key_lock { icons.key_lock } else { icons.key_lock_off }, 13.0)
+                        icon_img(mut v, "kl-ic-A", icons.key_lock.on_surface(kl_bg), 13.0)
                     }
                     v.col("pb-A", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 3.0 }) { mut v =>
                         let b_st = v.style(ui.Style {}.with_bg(skin.btn).with_hover_bg(skin.btn_hover).with_border(1.0, skin.border).with_radius(2.5 * skin.radius).with_color(readable(skin.text, skin.btn)).with_hover_color(readable(skin.text, skin.btn_hover)).with_pad_xy(5.0, 2.0).with_font(ui.Font.sized(11.0, ui.FACE_BOLD)))
@@ -848,16 +848,16 @@ priv fn draw_transient_grid_bar(s: AppState, wf_w: f32, mut v: ui.View<Msg>) {
         let snap_off = v.style(ui.Style {}.with_bg(s.skin.btn).with_hover_bg(s.skin.btn_hover).with_border(1.0, s.skin.border).with_radius(2.5 * s.skin.radius).with_color(readable(s.skin.muted, s.skin.btn)).with_hover_color(readable(s.skin.muted, s.skin.btn_hover)).with_pad_xy(px, 2.0).with_font(ui.Font.sized(9.0, ui.FACE_SEMIBOLD)))
 
         v.row("tr-ctrl-A", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 3.0 }) { mut v =>
-            let ic_btn = v.style(ui.Style {}.with_bg(s.skin.btn).with_hover_bg(s.skin.btn_hover).with_border(1.0, s.skin.border).with_radius(2.5 * s.skin.radius).with_pad_xy(4.5, 2.0))
+            let ic_btn = v.style(ui.Style {}.with_bg(s.skin.btn).with_hover_bg(row_hover(s.skin.btn, s.skin.btn_hover)).with_border(1.0, s.skin.border).with_radius(2.5 * s.skin.radius).with_pad_xy(4.5, 2.0))
             v.row("tra-p", ui.Box { style: ic_btn, w: .Hug, h: .Hug, align: .Center, gap: 3.0 }) { mut v =>
                 v.on_click(Msg.JumpTransient { deck: 0, dir: -1 })
-                icon_img(mut v, "tra-pl", s.icons.chevron_l, 9.0)
+                icon_img(mut v, "tra-pl", s.icons.chevron_l.on_surface(s.skin.btn), 9.0)
                 v.text("tra-pt", "TRANS 1", v.style(ui.Style {}.with_color(readable(s.skin.text_dim, s.skin.btn)).with_font(ui.Font.sized(9.0, ui.FACE_SEMIBOLD))))
             }
             v.row("tra-n", ui.Box { style: ic_btn, w: .Hug, h: .Hug, align: .Center, gap: 3.0 }) { mut v =>
                 v.on_click(Msg.JumpTransient { deck: 0, dir: 1 })
                 v.text("tra-nt", "TRANS 1", v.style(ui.Style {}.with_color(readable(s.skin.text_dim, s.skin.btn)).with_font(ui.Font.sized(9.0, ui.FACE_SEMIBOLD))))
-                icon_img(mut v, "tra-nr", s.icons.chevron_r, 9.0)
+                icon_img(mut v, "tra-nr", s.icons.chevron_r.on_surface(s.skin.btn), 9.0)
             }
             v.button_styled("sna", if s.deck_a.quantize_snap { "SNAP ON" } else { "SNAP" }, if s.deck_a.quantize_snap { snap_on } else { snap_off }, Msg.ToggleSnap { deck: 0 })
             if s.edit_grid_a {
@@ -888,16 +888,16 @@ priv fn draw_transient_grid_bar(s: AppState, wf_w: f32, mut v: ui.View<Msg>) {
                 v.button_styled("egb-d", "×2", btn_st, Msg.ScaleBpm { deck: 1, factor: 2.0 })
             }
             v.button_styled("snb", if s.deck_b.quantize_snap { "SNAP ON" } else { "SNAP" }, if s.deck_b.quantize_snap { snap_on } else { snap_off }, Msg.ToggleSnap { deck: 1 })
-            let ic_btn = v.style(ui.Style {}.with_bg(s.skin.btn).with_hover_bg(s.skin.btn_hover).with_border(1.0, s.skin.border).with_radius(2.5 * s.skin.radius).with_pad_xy(4.5, 2.0))
+            let ic_btn = v.style(ui.Style {}.with_bg(s.skin.btn).with_hover_bg(row_hover(s.skin.btn, s.skin.btn_hover)).with_border(1.0, s.skin.border).with_radius(2.5 * s.skin.radius).with_pad_xy(4.5, 2.0))
             v.row("trb-p", ui.Box { style: ic_btn, w: .Hug, h: .Hug, align: .Center, gap: 3.0 }) { mut v =>
                 v.on_click(Msg.JumpTransient { deck: 1, dir: -1 })
-                icon_img(mut v, "trb-pl", s.icons.chevron_l, 9.0)
+                icon_img(mut v, "trb-pl", s.icons.chevron_l.on_surface(s.skin.btn), 9.0)
                 v.text("trb-pt", "TRANS 2", v.style(ui.Style {}.with_color(readable(s.skin.text_dim, s.skin.btn)).with_font(ui.Font.sized(9.0, ui.FACE_SEMIBOLD))))
             }
             v.row("trb-n", ui.Box { style: ic_btn, w: .Hug, h: .Hug, align: .Center, gap: 3.0 }) { mut v =>
                 v.on_click(Msg.JumpTransient { deck: 1, dir: 1 })
                 v.text("trb-nt", "TRANS 2", v.style(ui.Style {}.with_color(readable(s.skin.text_dim, s.skin.btn)).with_font(ui.Font.sized(9.0, ui.FACE_SEMIBOLD))))
-                icon_img(mut v, "trb-nr", s.icons.chevron_r, 9.0)
+                icon_img(mut v, "trb-nr", s.icons.chevron_r.on_surface(s.skin.btn), 9.0)
             }
         }
     }
@@ -1290,11 +1290,13 @@ priv fn draw_serato_loop_strip(skin: Skin, deck_idx: i32, d: DeckUi, bj_beats: i
             v.row("lpr-${tag}", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, justify: .SpaceBetween, gap: 1.0 }) { mut v =>
                 let sub_on = d.loop_beats < 1
                 let sup_on = d.loop_beats > 16
-                let arr_l = v.style(ui.Style {}.with_bg(if sub_on { skin.serato_blue.with_alpha(0.32) } else { skin.btn }).with_hover_bg(skin.btn_hover).with_border(1.0, if sub_on { skin.serato_blue } else { skin.border }).with_radius(2.0 * skin.radius))
-                let arr_r = v.style(ui.Style {}.with_bg(if sup_on { skin.serato_blue.with_alpha(0.32) } else { skin.btn }).with_hover_bg(skin.btn_hover).with_border(1.0, if sup_on { skin.serato_blue } else { skin.border }).with_radius(2.0 * skin.radius))
+                let fill_l = if sub_on { surface(skin.mixer_bg, skin.serato_blue.with_alpha(0.32)) } else { skin.btn }
+                let arr_l = v.style(ui.Style {}.with_bg(fill_l).with_hover_bg(control_hover(fill_l, skin.btn_hover)).with_border(1.0, if sub_on { skin.serato_blue } else { skin.border }).with_radius(2.0 * skin.radius))
+                let fill_r = if sup_on { surface(skin.mixer_bg, skin.serato_blue.with_alpha(0.32)) } else { skin.btn }
+                let arr_r = v.style(ui.Style {}.with_bg(fill_r).with_hover_bg(control_hover(fill_r, skin.btn_hover)).with_border(1.0, if sup_on { skin.serato_blue } else { skin.border }).with_radius(2.0 * skin.radius))
                 v.row("lpd-${tag}", ui.Box { style: arr_l, w: .Fixed { pt: arr_w }, h: .Fill, align: .Center, justify: .Center }) { mut v =>
                     v.on_click(Msg.StepLoopBeats { deck: deck_idx, dir: -1 })
-                    icon_img(mut v, "lpdl-${tag}", icons.chevron_l, 8.0)
+                    icon_img(mut v, "lpdl-${tag}", icons.chevron_l.on_surface(fill_l), 9.0)
                 }
                 for i in 0..5 {
                     let b = sizes[i]
@@ -1315,12 +1317,13 @@ priv fn draw_serato_loop_strip(skin: Skin, deck_idx: i32, d: DeckUi, bj_beats: i
                 }
                 v.row("lpu-${tag}", ui.Box { style: arr_r, w: .Fixed { pt: arr_w }, h: .Fill, align: .Center, justify: .Center }) { mut v =>
                     v.on_click(Msg.StepLoopBeats { deck: deck_idx, dir: 1 })
-                    icon_img(mut v, "lpur-${tag}", icons.chevron_r, 8.0)
+                    icon_img(mut v, "lpur-${tag}", icons.chevron_r.on_surface(fill_r), 9.0)
                 }
-                let rl_st = v.style(ui.Style {}.with_bg(if d.loop_active { skin.serato_blue } else { skin.btn }).with_hover_bg(skin.serato_blue).with_border(1.0, if d.loop_active { skin.cyan } else { skin.border }).with_radius(2.0 * skin.radius))
+                let loop_fill = if d.loop_active { skin.serato_blue } else { skin.btn }
+                let rl_st = v.style(ui.Style {}.with_bg(loop_fill).with_hover_bg(control_hover(loop_fill, skin.serato_blue)).with_border(1.0, if d.loop_active { skin.cyan } else { skin.border }).with_radius(2.0 * skin.radius))
                 v.row("lpt-${tag}", ui.Box { style: rl_st, w: .Fixed { pt: rl_w }, h: .Fill, align: .Center, justify: .Center }) { mut v =>
                     v.on_click(Msg.ToggleLoop { deck: deck_idx })
-                    icon_img(mut v, "lpt-ic-${tag}", icons.loop_ic, 10.5)
+                    icon_img(mut v, "lpt-ic-${tag}", icons.loop_ic.on_surface(loop_fill), 12.0)
                 }
             }
 
@@ -1345,30 +1348,35 @@ priv fn draw_serato_loop_strip(skin: Skin, deck_idx: i32, d: DeckUi, bj_beats: i
     }
 }
 
-priv fn draw_deck_mixer_half(skin: Skin, deck_idx: i32, d: DeckUi, bj_beats: i32, icons: IconAtlas, compact: bool, mut v: ui.View<Msg>) {
+priv fn draw_transport(skin: Skin, deck_idx: i32, playing: bool, icons: IconAtlas, compact: bool, mut v: ui.View<Msg>) {
     let tag = if deck_idx == 0 { "A" } else { "B" }
     let tr_w: f32 = if compact { 54.0 } else { 62.0 }
     let cue_w: f32 = if compact { 24.0 } else { 28.0 }
 
+    v.col("tr-col-${tag}", ui.Box { w: .Fixed { pt: tr_w }, h: .Fill, align: .Center, justify: .SpaceBetween, gap: 2.0 }) { mut v =>
+        let tl = v.style(ui.Style {}.with_color(readable(skin.text_dim, skin.mixer_bg)).with_font(ui.Font.sized(9.0, ui.FACE_SEMIBOLD)))
+        v.text("trl-${tag}", "DECK ${deck_idx + 1}", tl)
+        v.row("tr-${tag}", ui.Box { w: .Fill, h: .Fixed { pt: 68.0 }, align: .Center, justify: .Center, gap: if compact { 2.0 } else { 3.0 } }) { mut v =>
+            let c_st = v.style(ui.Style {}.with_bg(skin.btn).with_hover_bg(control_hover(skin.btn, skin.btn_hover)).with_border(1.0, skin.border).with_radius(3.0 * skin.radius))
+            v.row("cue-${tag}", ui.Box { style: c_st, w: .Fixed { pt: cue_w }, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.on_click(Msg.Cue { deck: deck_idx })
+                icon_img(mut v, "cue-ic-${tag}", icons.cue.on_surface(skin.btn), 16.0)
+            }
+            let p_bg = if playing { skin.serato_blue } else { skin.btn }
+            let p_st = v.style(ui.Style {}.with_bg(p_bg).with_hover_bg(control_hover(p_bg, skin.serato_blue)).with_border(1.0, if playing { skin.cyan } else { skin.border }).with_radius(3.0 * skin.radius))
+            v.row("play-${tag}", ui.Box { style: p_st, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.on_click(Msg.TogglePlay { deck: deck_idx })
+                icon_img(mut v, "play-ic-${tag}", if playing { icons.pause.on_surface(p_bg) } else { icons.play.on_surface(p_bg) }, 17.0)
+            }
+        }
+    }
+}
+
+priv fn draw_deck_mixer_half(skin: Skin, deck_idx: i32, d: DeckUi, bj_beats: i32, icons: IconAtlas, compact: bool, mut v: ui.View<Msg>) {
+    let tag = if deck_idx == 0 { "A" } else { "B" }
     v.row("mx-half-${tag}", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .SpaceBetween, gap: if compact { 4.0 } else { 6.0 }, pad: ui.Insets.xy(0.0, 5.0) }) { mut v =>
         if deck_idx == 0 {
-            v.col("tr-col-A", ui.Box { w: .Fixed { pt: tr_w }, h: .Fill, align: .Center, justify: .SpaceBetween, gap: 2.0 }) { mut v =>
-                let tl = v.style(ui.Style {}.with_color(readable(skin.text_dim, skin.mixer_bg)).with_font(ui.Font.sized(9.0, ui.FACE_SEMIBOLD)))
-                v.text("trl-A", "DECK 1", tl)
-                v.row("tr-A", ui.Box { w: .Fill, h: .Fixed { pt: 68.0 }, align: .Center, justify: .Center, gap: if compact { 2.0 } else { 3.0 } }) { mut v =>
-                    let c_st = v.style(ui.Style {}.with_bg(skin.btn).with_hover_bg(skin.btn_hover).with_border(1.0, skin.border).with_radius(3.0 * skin.radius))
-                    v.row("cue-A", ui.Box { style: c_st, w: .Fixed { pt: cue_w }, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                        v.on_click(Msg.Cue { deck: 0 })
-                        icon_img(mut v, "cue-ic-A", icons.cue, 13.0)
-                    }
-                    let p_bg = if d.playing { skin.serato_blue } else { skin.btn }
-                    let p_st = v.style(ui.Style {}.with_bg(p_bg).with_hover_bg(skin.serato_blue).with_border(1.0, if d.playing { skin.cyan } else { skin.border }).with_radius(3.0 * skin.radius))
-                    v.row("play-A", ui.Box { style: p_st, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                        v.on_click(Msg.TogglePlay { deck: 0 })
-                        icon_img(mut v, "play-ic-A", if d.playing { icons.pause } else { icons.play }, 14.0)
-                    }
-                }
-            }
+            draw_transport(skin, deck_idx, d.playing, icons, compact, mut v)
             draw_serato_hot_cues(skin, 0, d, compact, mut v)
             draw_serato_loop_strip(skin, 0, d, bj_beats, icons, compact, mut v)
             v.row("eqs-A", ui.Box { w: .Hug, h: .Fill, align: .Center, gap: 2.0 }) { mut v =>
@@ -1386,23 +1394,7 @@ priv fn draw_deck_mixer_half(skin: Skin, deck_idx: i32, d: DeckUi, bj_beats: i32
             }
             draw_serato_loop_strip(skin, 1, d, bj_beats, icons, compact, mut v)
             draw_serato_hot_cues(skin, 1, d, compact, mut v)
-            v.col("tr-col-B", ui.Box { w: .Fixed { pt: tr_w }, h: .Fill, align: .Center, justify: .SpaceBetween, gap: 2.0 }) { mut v =>
-                let tl = v.style(ui.Style {}.with_color(readable(skin.text_dim, skin.mixer_bg)).with_font(ui.Font.sized(9.0, ui.FACE_SEMIBOLD)))
-                v.text("trl-B", "DECK 2", tl)
-                v.row("tr-B", ui.Box { w: .Fill, h: .Fixed { pt: 68.0 }, align: .Center, justify: .Center, gap: if compact { 2.0 } else { 3.0 } }) { mut v =>
-                    let c_st = v.style(ui.Style {}.with_bg(skin.btn).with_hover_bg(skin.btn_hover).with_border(1.0, skin.border).with_radius(3.0 * skin.radius))
-                    v.row("cue-B", ui.Box { style: c_st, w: .Fixed { pt: cue_w }, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                        v.on_click(Msg.Cue { deck: 1 })
-                        icon_img(mut v, "cue-ic-B", icons.cue, 13.0)
-                    }
-                    let p_bg = if d.playing { skin.serato_blue } else { skin.btn }
-                    let p_st = v.style(ui.Style {}.with_bg(p_bg).with_hover_bg(skin.serato_blue).with_border(1.0, if d.playing { skin.cyan } else { skin.border }).with_radius(3.0 * skin.radius))
-                    v.row("play-B", ui.Box { style: p_st, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
-                        v.on_click(Msg.TogglePlay { deck: 1 })
-                        icon_img(mut v, "play-ic-B", if d.playing { icons.pause } else { icons.play }, 14.0)
-                    }
-                }
-            }
+            draw_transport(skin, deck_idx, d.playing, icons, compact, mut v)
         }
     }
 }
@@ -1602,7 +1594,7 @@ priv fn draw_library_toolbar(s: AppState, vw: f32, sb_w: f32, mut v: ui.View<Msg
             if s.active_tab != BrowseTab.YouTube && s.active_tab != BrowseTab.Spotify {
                 let sw_st = v.style(ui.Style {}.with_bg(s.skin.well_bg).with_border(1.0, s.skin.border).with_radius(4.0 * s.skin.radius).with_pad_xy(8.0, 0.0))
                 v.row("ltb-srch-wrap", ui.Box { style: sw_st, w: .Fixed { pt: if narrow { 208.0 } else { 268.0 } }, h: .Fixed { pt: 24.0 }, align: .Center, gap: 6.0 }) { mut v =>
-                    icon_img(mut v, "s-ic", s.icons.search, 12.0)
+                    icon_img(mut v, "s-ic", s.icons.search.on_surface(s.skin.well_bg), 12.0)
                     let fid = v.scope_id().child("lib-search")
                     let fpad = ui.Insets { left: 2.0, top: 4.5, right: 2.0, bottom: 4.5, specified: true }
                     let fst = v.style(ui.Style {}.with_bg(ui.Color.clear()).with_color(readable(s.skin.text, s.skin.well_bg)).with_font(ui.Font.sized(10.5, ui.FACE_REGULAR)).with_pad(fpad).with_focus_for(fid))
@@ -2339,7 +2331,7 @@ priv fn draw_footer_bar(s: AppState, vw: f32, mut v: ui.View<Msg>) {
             let lk_st = v.style(ui.Style {}.with_bg(lk_bg).with_hover_bg(row_hover(surface(s.skin.topbar, lk_bg), s.skin.btn_hover)).with_border(1.0, lk_bdr).with_radius(3.0 * s.skin.radius).with_pad_xy(6.0, 1.5))
             v.row("ft-lock", ui.Box { style: lk_st, w: .Hug, h: .Hug, align: .Center, gap: 4.0 }) { mut v =>
                 v.on_click(Msg.ToggleDeckLock)
-                icon_img(mut v, "ft-lk-ic", s.icons.lock_ic, 10.0)
+                icon_img(mut v, "ft-lk-ic", s.icons.lock_ic.on_surface(surface(s.skin.topbar, lk_bg)), 10.0)
                 let lt = v.style(ui.Style {}.with_color(readable(if s.lock_playing_deck { s.skin.text_dim } else { s.skin.amber }, surface(s.skin.topbar, lk_bg))).with_font(ui.Font.sized(9.0, ui.FACE_SEMIBOLD)))
                 v.text("ft-lk-t", if s.lock_playing_deck { "DECK LOCK: ON" } else { "DECK LOCK: OFF" }, lt)
             }

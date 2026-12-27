@@ -4,11 +4,21 @@ namespace blood_dj
 // discovered via https://plucky-zephyr-9w6f.here.now/.
 // Rasterized at runtime via Blood pkg/svg and uploaded to the GPU window.
 
+@derive(Copy)
+pub struct ControlIcon {
+    pub light: ui.ImageId = ui.ImageId.none()
+    pub dark: ui.ImageId = ui.ImageId.none()
+}
+
+pub fn ControlIcon.on_surface(icon: ControlIcon, bg: ui.Color) -> ui.ImageId {
+    if dark_symbol(bg) { icon.dark } else { icon.light }
+}
+
 pub struct IconAtlas {
-    pub play: ui.ImageId = ui.ImageId.none()
-    pub pause: ui.ImageId = ui.ImageId.none()
-    pub cue: ui.ImageId = ui.ImageId.none()
-    pub loop_ic: ui.ImageId = ui.ImageId.none()
+    pub play: ControlIcon = ControlIcon {}
+    pub pause: ControlIcon = ControlIcon {}
+    pub cue: ControlIcon = ControlIcon {}
+    pub loop_ic: ControlIcon = ControlIcon {}
     pub sync: ui.ImageId = ui.ImageId.none()
     pub volume: ui.ImageId = ui.ImageId.none()
     pub mute: ui.ImageId = ui.ImageId.none()
@@ -17,19 +27,18 @@ pub struct IconAtlas {
     pub folder: ui.ImageId = ui.ImageId.none()
     pub softtseek: ui.ImageId = ui.ImageId.none()
     pub suggest: ui.ImageId = ui.ImageId.none()
-    pub search: ui.ImageId = ui.ImageId.none()
+    pub search: ControlIcon = ControlIcon {}
     pub siren: ui.ImageId = ui.ImageId.none()
     pub mixer: ui.ImageId = ui.ImageId.none()
     pub stop: ui.ImageId = ui.ImageId.none()
     pub plus: ui.ImageId = ui.ImageId.none()
     pub globe: ui.ImageId = ui.ImageId.none()
     pub library: ui.ImageId = ui.ImageId.none()
-    pub key_lock: ui.ImageId = ui.ImageId.none()
-    pub key_lock_off: ui.ImageId = ui.ImageId.none()
+    pub key_lock: ControlIcon = ControlIcon {}
     pub crate_ic: ui.ImageId = ui.ImageId.none()
-    pub lock_ic: ui.ImageId = ui.ImageId.none()
-    pub chevron_l: ui.ImageId = ui.ImageId.none()
-    pub chevron_r: ui.ImageId = ui.ImageId.none()
+    pub lock_ic: ControlIcon = ControlIcon {}
+    pub chevron_l: ControlIcon = ControlIcon {}
+    pub chevron_r: ControlIcon = ControlIcon {}
     pub brand: ui.ImageId = ui.ImageId.none()
 }
 
@@ -53,7 +62,6 @@ priv const SVG_PLUS: str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"
 priv const SVG_GLOBE: str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><g fill=\"none\"><circle cx=\"12\" cy=\"12\" r=\"10\" stroke=\"#38BDF8\" stroke-width=\"2\"/><path d=\"M2 12H22M12 2C14.5 4.8 16 8.3 16 12C16 15.7 14.5 19.2 12 22C9.5 19.2 8 15.7 8 12C8 8.3 9.5 4.8 12 2Z\" stroke=\"#38BDF8\" stroke-width=\"2\"/></g></svg>"
 priv const SVG_LIBRARY: str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><g fill=\"none\"><rect x=\"2\" y=\"4\" width=\"4.5\" height=\"16\" rx=\"1.2\" stroke=\"#CBD5E1\" stroke-width=\"2\"/><rect x=\"9\" y=\"4\" width=\"4.5\" height=\"16\" rx=\"1.2\" stroke=\"#CBD5E1\" stroke-width=\"2\"/><path d=\"M16 4.5L20.5 3.5L22.5 19.5L18 20.5L16 4.5Z\" stroke=\"#CBD5E1\" stroke-width=\"2\" stroke-linejoin=\"round\"/></g></svg>"
 priv const SVG_KEY_LOCK: str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><g fill=\"none\"><path d=\"M9 18V5L20 3V16\" stroke=\"#F8FAFC\" stroke-width=\"2.2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><circle cx=\"6.5\" cy=\"18\" r=\"3\" fill=\"#F8FAFC\"/><circle cx=\"17.5\" cy=\"16\" r=\"3\" fill=\"#F8FAFC\"/></g></svg>"
-priv const SVG_KEY_LOCK_OFF: str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><g fill=\"none\"><path d=\"M9 18V5L20 3V16\" stroke=\"#64748B\" stroke-width=\"2.2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><circle cx=\"6.5\" cy=\"18\" r=\"3\" fill=\"#64748B\"/><circle cx=\"17.5\" cy=\"16\" r=\"3\" fill=\"#64748B\"/></g></svg>"
 priv const SVG_CRATE: str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><g fill=\"none\"><rect x=\"3\" y=\"5\" width=\"18\" height=\"14\" rx=\"2\" stroke=\"#D97706\" stroke-width=\"2\"/><path d=\"M3 10H21M3 14.5H21M9 5V19M15 5V19\" stroke=\"#F59E0B\" stroke-width=\"1.6\"/></g></svg>"
 priv const SVG_LOCK: str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><g fill=\"none\"><rect x=\"5\" y=\"11\" width=\"14\" height=\"10\" rx=\"2\" stroke=\"#E2E8F0\" stroke-width=\"2\"/><path d=\"M8 11V7C8 4.8 9.8 3 12 3C14.2 3 16 4.8 16 7V11\" stroke=\"#E2E8F0\" stroke-width=\"2\" stroke-linecap=\"round\"/></g></svg>"
 priv const SVG_CHEVRON_L: str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path d=\"M15.5 5L8.5 12L15.5 19V5Z\" fill=\"#E2E8F0\"/></svg>"
@@ -69,12 +77,32 @@ priv fn upload_svg_icon(mut sh: ui.Window, src: str, sz: u64) -> ui.ImageId need
     sh.upload_image(rendered.pixels.view_of(), rendered.width, rendered.height)
 }
 
+// Cache both polarities once. Keep the SVG antialiasing mask for either skin.
+priv fn upload_control(mut sh: ui.Window, src: str, sz: u64) -> ControlIcon needs { ui.WindowHost } {
+    let rendered = try {
+        svg.render(std.bytes.of_str(src).view_of(), sz, sz)?
+    } catch {
+        _ => return ControlIcon {}
+    }
+    let pair = ControlIcon {}
+    for value in [255u8, 0u8] {
+        for i in 0..(rendered.width * rendered.height) {
+            rendered.pixels[i * 4] = value
+            rendered.pixels[i * 4 + 1] = value
+            rendered.pixels[i * 4 + 2] = value
+        }
+        let id = sh.upload_image(rendered.pixels.view_of(), rendered.width, rendered.height)
+        if value == 0 { pair.dark = id } else { pair.light = id }
+    }
+    pair
+}
+
 pub fn load_icons(mut sh: ui.Window) -> IconAtlas needs { ui.WindowHost } {
     IconAtlas {
-        play: upload_svg_icon(mut sh, SVG_PLAY, 48),
-        pause: upload_svg_icon(mut sh, SVG_PAUSE, 48),
-        cue: upload_svg_icon(mut sh, SVG_CUE, 48),
-        loop_ic: upload_svg_icon(mut sh, SVG_LOOP, 48),
+        play: upload_control(mut sh, SVG_PLAY, 48),
+        pause: upload_control(mut sh, SVG_PAUSE, 48),
+        cue: upload_control(mut sh, SVG_CUE, 48),
+        loop_ic: upload_control(mut sh, SVG_LOOP, 48),
         sync: upload_svg_icon(mut sh, SVG_SYNC, 48),
         volume: upload_svg_icon(mut sh, SVG_VOLUME, 48),
         mute: upload_svg_icon(mut sh, SVG_MUTE, 48),
@@ -83,19 +111,18 @@ pub fn load_icons(mut sh: ui.Window) -> IconAtlas needs { ui.WindowHost } {
         folder: upload_svg_icon(mut sh, SVG_FOLDER, 48),
         softtseek: upload_svg_icon(mut sh, SVG_SOFTTSEEK, 48),
         suggest: upload_svg_icon(mut sh, SVG_SUGGEST, 48),
-        search: upload_svg_icon(mut sh, SVG_SEARCH, 48),
+        search: upload_control(mut sh, SVG_SEARCH, 48),
         siren: upload_svg_icon(mut sh, SVG_SIREN, 48),
         mixer: upload_svg_icon(mut sh, SVG_MIXER, 48),
         stop: upload_svg_icon(mut sh, SVG_STOP, 48),
         plus: upload_svg_icon(mut sh, SVG_PLUS, 48),
         globe: upload_svg_icon(mut sh, SVG_GLOBE, 48),
         library: upload_svg_icon(mut sh, SVG_LIBRARY, 48),
-        key_lock: upload_svg_icon(mut sh, SVG_KEY_LOCK, 48),
-        key_lock_off: upload_svg_icon(mut sh, SVG_KEY_LOCK_OFF, 48),
+        key_lock: upload_control(mut sh, SVG_KEY_LOCK, 48),
         crate_ic: upload_svg_icon(mut sh, SVG_CRATE, 48),
-        lock_ic: upload_svg_icon(mut sh, SVG_LOCK, 48),
-        chevron_l: upload_svg_icon(mut sh, SVG_CHEVRON_L, 48),
-        chevron_r: upload_svg_icon(mut sh, SVG_CHEVRON_R, 48),
+        lock_ic: upload_control(mut sh, SVG_LOCK, 48),
+        chevron_l: upload_control(mut sh, SVG_CHEVRON_L, 48),
+        chevron_r: upload_control(mut sh, SVG_CHEVRON_R, 48),
         brand: upload_svg_icon(mut sh, SVG_BRAND, 48),
     }
 }

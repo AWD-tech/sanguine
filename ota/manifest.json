@@ -1,6 +1,6 @@
 {
-  "version": "0.3.0",
-  "url": "https://github.com/AWD-tech/sanguine/releases/download/v0.3.0/Sanguine-macOS-arm64.zip",
-  "sha256": "3d2b5790574f57ca04072f280c955a9349d83c7c89af83576538d4f39baa1bc1",
-  "notes": "Open Studio for bold shareable skins, automatic text contrast, DJ Pro and Play keyboard layouts, and MIDI Learn. Space starts both decks in Standard. Finish your mix before restarting."
+  "version": "0.3.1",
+  "url": "https://github.com/AWD-tech/sanguine/releases/download/v0.3.1/Sanguine-macOS-arm64.zip",
+  "sha256": "8fcb85a771cd390951e3350d930dee06ade53db438c0dd40b1899eb0f95f2a34",
+  "notes": "Higher contrast for cue, play, pause, loop controls and other icons across light, dark and custom skins. Finish your mix before restarting."
 }
