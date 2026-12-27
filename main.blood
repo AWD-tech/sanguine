@@ -82,6 +82,7 @@ priv fn refresh_waveform_textures(mut s: AppState, mut win: ui.Window) needs { D
 
 pub fn main() -> u8 {
     provide { DjNative, ui.WindowHost, ui.desktop.Host.Live } {
+        DjNative.dj_start_controls()
         let audio_ok = DjNative.dj_init()
         defer DjNative.dj_shutdown()
 
@@ -96,6 +97,9 @@ pub fn main() -> u8 {
         defer r.close()
 
         DjNative.dj_configure_window()
+        poll_skin(mut state.skin)
+        state.classic_keys = DjNative.dj_key_layout() == 2
+        state.play_keys = DjNative.dj_key_layout() == 1
         let win_spec = ui.app.WindowSpec {
             kind: ui.app.WindowKind.Standard {
                 initial_size: ui.app.Size { w: 1440.0, h: 900.0 }
@@ -122,6 +126,7 @@ pub fn main() -> u8 {
                 if move leased is .Some(lw) {
                     defer r.restore_slot(ix, move lw)
                     let typing = is_search_field_id(lw.session.scene.focused())
+                    DjNative.dj_set_typing(if typing { 1 } else { 0 })
                     if typing != state.text_input_focused {
                         state.text_input_focused = typing
                         lw.session.dirty = true

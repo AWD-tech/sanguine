@@ -11,10 +11,10 @@ Package {
     ffi: Ffi {
         symbols: ["dj_*"]
         macos: Link {
-            c_sources: ["csrc/dj_engine.c", "csrc/mac_app.m", "csrc/youtube.m"]
+            c_sources: ["csrc/dj_engine.c", "csrc/mac_app.m", "csrc/youtube.m", "csrc/controls.m", "csrc/studio.m"]
             c_flags: ["-O2", "-std=c11", "-fobjc-arc"]
             libs: ["sqlite3"]
-            frameworks: ["AudioToolbox", "CoreAudio", "CoreFoundation", "CoreServices", "AppKit"]
+            frameworks: ["AudioToolbox", "CoreAudio", "CoreFoundation", "CoreServices", "AppKit", "CoreMIDI"]
         }
     }
 }

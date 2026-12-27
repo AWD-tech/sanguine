@@ -10,8 +10,32 @@ Native macOS ARM64 DJ console and live soundboard built in **Blood** + CoreAudio
   - **SoFTTSeek Auto-Sync**: Reads `~/Library/Application Support/SoFTTSeek/softtseek.db` and watches SoFTTSeek & Local folders every 2 seconds automatically.
   - **Local Device**: Scans `~/Music`, `~/Downloads`, and supports native macOS file/folder import.
 - **Harmonic Smart Mix Engine**: Ranks next tracks by Camelot Wheel (`1A–12B`), direct & half/double-time BPM, and genre compatibility.
-- **MyInstants 3D Soundboard**: 8 arcade pads (`F1–F8`) with **POLY** (64 voices) & **MONO** retrigger modes, per-pad volume & mute, live MyInstants browser with audition preview, and Funk Flex Bomb / Airhorn / Siren / Rewind / Scratch / Vine Boom defaults.
+- **MyInstants 3D Soundboard**: 8 arcade pads (`Z X C V B N M ,` in Standard, `F1–F8` in Classic) with **POLY** (64 voices) & **MONO** retrigger modes, per-pad volume & mute, live MyInstants browser with audition preview, and Funk Flex Bomb / Airhorn / Siren / Rewind / Scratch / Vine Boom defaults.
 - **OTA Beta Updates**: Built-in GitHub OTA updater (`ota/manifest.json` + GitHub Releases) with SHA-256 verification and atomic self-relaunch.
+
+## Studio
+
+Open **Studio** in the top bar to personalize Sanguine, map hardware, or see the keys.
+
+- **Skins** includes Ultraviolet, Acid Lime, Tangerine, Bubblegum, Glacier and the original console. Customize 45 colors, your display name, corners and the library font. Export a JSON skin to share it. Text contrast adapts to each surface, including BPM and remaining time on the platters.
+- **Keys** defaults to the standard DJ Pro layout. W and S control the decks separately. Space starts or pauses both loaded decks together. Switch to the Play layout for laptop mixing or choose Classic for the previous shortcuts.
+- **Hardware** lets you connect multiple MIDI inputs, learn 73 actions and select one stereo master output. See Booth setup for CDJ and DJM tips. Mappings save per device. Testing used virtual MIDI inputs. Check your own equipment before going live. Proprietary HID, DVS, separate cue outputs and hardware displays are unsupported.
+- Prepare, hidden tracks, loop slots and recorded cue sequences last for the session. Moving original files to the Mac Trash requires confirmation.
+
+Finish recording and stop playback before installing. Existing users can click the version in the footer to check for updates. For a new install, download the Mac disk image and drag Sanguine into Applications.
+
+### Keyboard details
+
+See the [standard shortcut reference](https://support.serato.com/hc/en-us/articles/233087008-Keyboard-Shortcuts) and [Play reference](https://support.serato.com/hc/en-us/articles/360000657815). Sanguine uses US key positions. Choose the layout in Studio or press Option and the plus key to switch between Standard and Play. In Play, use Space and Return for individual decks and Shift-Space for both.
+
+In Standard, K sets a temporary cue on the right deck. During loop editing or playback of a loop, it sets loop in. Shift-K always sets right loop in and Shift-I always sets the right temporary cue. Backslash records or stops a local cue and censor sequence. Shift-backslash replays it. These sequences do not import or export Serato Flip files. Escape exits a search field first, then asks before quitting.
+
+### Connecting equipment
+
+1. Connect USB devices and install any required vendor audio drivers. For Bluetooth MIDI, open Audio MIDI Setup from Studio and pair the device.
+2. Use the player's MIDI software control mode and enable MIDI on the mixer. See the [CDJ-3000X guide](https://downloads.support.alphatheta.com/manuals/dj-players/CDJ-3000X/html/en/000_CDJ-3000X_IM_01_EN_DRI1956-A_en/Using_DJ_software/Using_DJ_software.htm) or [DJM-A9 manual](https://downloads.support.alphatheta.com/manuals/DJM_A9_DRI1785B_manual.pdf) for setup.
+3. Choose each input in Studio → Hardware. Pick an action, click Learn, then press a pad or move a control. Repeat for each device. Marked inputs remain active. Select Disconnect all to stop them. Hardware sends MIDI notes, CC or pitch bend. Values use 7-bit resolution. Jog actions support relative and center-64 encoders.
+4. Select the master output and monitor the first stereo pair at low volume. Check both decks, pad retriggering and levels before a set.
 
 ## Build & Install
 ```bash
@@ -25,6 +49,8 @@ xattr -cr /Applications/Sanguine.app
 Run `blood check && blood test` to check the UI and mixing logic. Run `sh tests/engine.sh` on macOS for offline recording, folder sync, deck loading, FX, YouTube search, and update checks in a temporary home directory.
 
 Run `sh tests/buffering.sh` with FFmpeg installed to check early playback, cue preservation and cached loading using a synthetic, stalled transfer. After building, run `sh tests/decks.sh` to verify startup and manual loading in a temporary library.
+
+Run `sh tests/studio.sh` to exercise two virtual CoreMIDI sources, simultaneous mappings, disconnects and skin validation. After building, run `sh tests/keyboard.sh` in a logged-in Mac session to verify shortcuts in both layouts and search focus with silent local files.
 
 ### Fullscreen
 

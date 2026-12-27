@@ -130,12 +130,80 @@ static void youtube(void) {
     search(0, "JAZZ", 0, "Found 1");
 }
 
+static void render_block(void) {
+    float buffer[1024]={0};
+    AudioBufferList list={.mNumberBuffers=1,.mBuffers={{.mNumberChannels=2,.mDataByteSize=sizeof buffer,.mData=buffer}}};
+    CHECK(audio_render_cb(NULL,NULL,NULL,0,512,&list)==noErr);
+}
+
+static void performance(void) {
+    CHECK(!dj_play_both());
+    AudioTrackBuf *track=calloc(1,sizeof *track);
+    atomic_init(&track->refcount,1);
+    track->bpm=120;
+    track->frames=120000;
+    track->pcm=calloc(track->frames*2,sizeof(float));
+    LoadJob job={.deck_idx=0,.request=G.deck_request[0]};
+    CHECK(publish_track(&job,track,false));
+    CHECK(!dj_play_both() && !dj_deck_is_playing(0));
+    CHECK(dj_replace_deck(1,1,1)==1);
+    Deck *left=&G.decks[0],*right=&G.decks[1];
+    CHECK(right->active!=track && right->active->pcm==track->pcm);
+    right->active->bpm=90;
+    CHECK(track->bpm==120);
+    CHECK(dj_play_both()==1);
+    render_block();
+    CHECK(left->pos>500 && left->pos==right->pos);
+    CHECK(dj_replace_deck(0,0,1)==-1);
+    CHECK(dj_play_both()==2);
+    CHECK(!dj_deck_is_playing(0) && !dj_deck_is_playing(1));
+    CHECK(dj_perform(0,"slot",-1,1)==8);
+    left->pos=20000;
+    dj_perform(0,"in",0,1);
+    left->pos=35000;
+    dj_perform(0,"out",0,1);
+    CHECK(left->loop_active && left->loop_start==20000 && left->loop_end==35000);
+    dj_deck_toggle_loop(0);
+    dj_perform(0,"reloop",0,1);
+    CHECK(left->loop_active && left->pos==20000);
+    dj_deck_toggle_loop(0);
+    dj_perform(0,"tempCue",0,1);
+    dj_perform(0,"nextCue",0,1);
+    CHECK(left->cue_main==20000 && left->hot_cues[0]==20000);
+    dj_deck_toggle_play(0);
+    dj_perform(0,"reverse",0,1);
+    render_block();
+    CHECK(left->pos==19488);
+    dj_perform(0,"reverse",0,1);
+    dj_perform(0,"roll",1,1);
+    for(int i=0;i<50;i++) render_block();
+    CHECK(left->pos<22000 && left->fx.rolling);
+    dj_perform(0,"roll",1,0);
+    CHECK(!left->fx.rolling && left->pos==19488+25600);
+    dj_perform(0,"censor",0,1);
+    render_block();
+    dj_perform(0,"censor",0,0);
+    CHECK(!left->fx.censor && left->pos==19488+25600+512);
+    dj_perform(0,"bend",1,1);
+    CHECK(left->fx.bend>0);
+    dj_perform(0,"bend",1,0);
+    CHECK(!left->fx.bend);
+    dj_deck_toggle_play(0);
+    CHECK(dj_replace_deck(0,0,1)==1 && !dj_deck_has_track(0));
+    CHECK(dj_replace_deck(1,2,1)==1 && left->active==track && left->hot_cues[0]==20000);
+    CHECK(dj_replace_deck(0,0,1)==1 && dj_replace_deck(1,0,1)==1);
+    track_buf_release(undo_load.track);
+    undo_load.track=NULL;
+    undo_load.deck=-1;
+}
+
 int main(void) {
     pthread_mutex_init(&G.audio_mu, NULL);
     pthread_mutex_init(&G.data_mu, NULL);
     pthread_mutex_init(&G.ui_mu, NULL);
     recording();
     folders();
+    performance();
     soundboard();
     loads();
     youtube();

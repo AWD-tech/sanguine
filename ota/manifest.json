@@ -1,6 +1,6 @@
 {
-  "version": "0.2.6",
-  "url": "https://github.com/AWD-tech/sanguine/releases/download/v0.2.6/Sanguine-macOS-arm64.zip",
-  "sha256": "c82fb5527f0d25c6cde1c7675988e34008872abfcb3666edc6dc4adb25d5ea30",
-  "notes": "Starts with both decks empty. Fixes YouTube search timeouts and speeds up loading with early playback on supported tracks. Finish your mix before restarting."
+  "version": "0.3.0",
+  "url": "https://github.com/AWD-tech/sanguine/releases/download/v0.3.0/Sanguine-macOS-arm64.zip",
+  "sha256": "3d2b5790574f57ca04072f280c955a9349d83c7c89af83576538d4f39baa1bc1",
+  "notes": "Open Studio for bold shareable skins, automatic text contrast, DJ Pro and Play keyboard layouts, and MIDI Learn. Space starts both decks in Standard. Finish your mix before restarting."
 }

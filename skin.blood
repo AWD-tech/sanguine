@@ -1,0 +1,189 @@
+namespace blood_dj
+
+pub struct Skin {
+    pub revision: i32 = 0
+    pub brand: str = "Sanguine"
+    pub radius: f32 = 1.0
+    pub text_zoom: f32 = 0.0
+    pub mono: bool = false
+    pub bg_app: ui.Color = ui.Color.srgb(11, 12, 16, 1.0)
+    pub topbar: ui.Color = ui.Color.srgb(26, 28, 34, 1.0)
+    pub deck_hdr: ui.Color = ui.Color.srgb(17, 19, 24, 1.0)
+    pub deck_bg: ui.Color = ui.Color.srgb(21, 23, 29, 1.0)
+    pub mixer_bg: ui.Color = ui.Color.srgb(22, 24, 31, 1.0)
+    pub well_bg: ui.Color = ui.Color.srgb(14, 15, 20, 1.0)
+    pub sidebar: ui.Color = ui.Color.srgb(14, 15, 19, 1.0)
+    pub row_a: ui.Color = ui.Color.srgb(16, 17, 21, 1.0)
+    pub row_b: ui.Color = ui.Color.srgb(22, 24, 30, 1.0)
+    pub row_hover: ui.Color = ui.Color.srgb(32, 36, 46, 1.0)
+    pub sel_blue: ui.Color = ui.Color.srgb(18, 96, 168, 1.0)
+    pub loaded_blue: ui.Color = ui.Color.srgb(88, 178, 255, 1.0)
+    pub serato_blue: ui.Color = ui.Color.srgb(27, 130, 230, 1.0)
+    pub border: ui.Color = ui.Color.srgb(44, 48, 60, 1.0)
+    pub border_sub: ui.Color = ui.Color.srgb(30, 33, 42, 1.0)
+    pub btn: ui.Color = ui.Color.srgb(34, 37, 46, 1.0)
+    pub btn_hover: ui.Color = ui.Color.srgb(52, 56, 70, 1.0)
+    pub black: ui.Color = ui.Color.srgb(0, 0, 0, 1.0)
+    pub vu_off: ui.Color = ui.Color.srgb(28, 32, 42, 1.0)
+    pub text: ui.Color = ui.Color.srgb(240, 243, 250, 1.0)
+    pub text_dim: ui.Color = ui.Color.srgb(198, 204, 218, 1.0)
+    pub muted: ui.Color = ui.Color.srgb(142, 150, 168, 1.0)
+    pub red: ui.Color = ui.Color.srgb(232, 42, 48, 1.0)
+    pub green: ui.Color = ui.Color.srgb(44, 224, 96, 1.0)
+    pub amber: ui.Color = ui.Color.srgb(248, 178, 28, 1.0)
+    pub cyan: ui.Color = ui.Color.srgb(44, 192, 250, 1.0)
+    pub steel_hdr: ui.Color = ui.Color.srgb(118, 124, 138, 1.0)
+    pub vinyl: ui.Color = ui.Color.srgb(8, 9, 12, 1.0)
+    pub label: ui.Color = ui.Color.srgb(240, 243, 248, 1.0)
+    pub label_ink: ui.Color = ui.Color.srgb(14, 18, 26, 1.0)
+    pub metal: ui.Color = ui.Color.srgb(84, 88, 102, 1.0)
+    pub knob: ui.Color = ui.Color.srgb(44, 48, 58, 1.0)
+    pub deck1: ui.Color = ui.Color.srgb(27, 130, 230, 1.0)
+    pub deck2: ui.Color = ui.Color.srgb(232, 42, 48, 1.0)
+    pub bass: ui.Color = ui.Color.srgb(255, 36, 40, 1.0)
+    pub mids: ui.Color = ui.Color.srgb(56, 225, 112, 1.0)
+    pub treble: ui.Color = ui.Color.srgb(35, 132, 255, 1.0)
+    pub pad1: ui.Color = ui.Color.srgb(235, 36, 36, 1.0)
+    pub pad2: ui.Color = ui.Color.srgb(255, 146, 0, 1.0)
+    pub pad3: ui.Color = ui.Color.srgb(36, 134, 246, 1.0)
+    pub pad4: ui.Color = ui.Color.srgb(236, 200, 18, 1.0)
+    pub pad5: ui.Color = ui.Color.srgb(228, 36, 114, 1.0)
+    pub pad6: ui.Color = ui.Color.srgb(156, 68, 242, 1.0)
+    pub pad7: ui.Color = ui.Color.srgb(38, 202, 82, 1.0)
+    pub pad8: ui.Color = ui.Color.srgb(22, 196, 218, 1.0)
+}
+
+priv fn skin_rgb(value: i32) -> ui.Color {
+    ui.Color.srgb((value / 65536).to_u8(), ((value / 256) % 256).to_u8(), (value % 256).to_u8(), 1.0)
+}
+
+pub fn poll_skin(mut theme: Skin) needs { DjNative } {
+    let revision = DjNative.dj_skin_revision()
+    if revision == theme.revision { return }
+    theme.revision = revision
+    theme.brand = c_str_buf_256 { mut buf => DjNative.dj_skin_brand(mut buf) }
+    theme.radius = DjNative.dj_skin_radius()
+    theme.mono = DjNative.dj_skin_mono() != 0
+    theme.bg_app = skin_rgb(DjNative.dj_skin_color(0))
+    theme.topbar = skin_rgb(DjNative.dj_skin_color(1))
+    theme.deck_hdr = skin_rgb(DjNative.dj_skin_color(2))
+    theme.deck_bg = skin_rgb(DjNative.dj_skin_color(3))
+    theme.mixer_bg = skin_rgb(DjNative.dj_skin_color(4))
+    theme.well_bg = skin_rgb(DjNative.dj_skin_color(5))
+    theme.sidebar = skin_rgb(DjNative.dj_skin_color(6))
+    theme.row_a = skin_rgb(DjNative.dj_skin_color(7))
+    theme.row_b = skin_rgb(DjNative.dj_skin_color(8))
+    theme.row_hover = skin_rgb(DjNative.dj_skin_color(9))
+    theme.sel_blue = skin_rgb(DjNative.dj_skin_color(10))
+    theme.loaded_blue = skin_rgb(DjNative.dj_skin_color(11))
+    theme.serato_blue = skin_rgb(DjNative.dj_skin_color(12))
+    theme.border = skin_rgb(DjNative.dj_skin_color(13))
+    theme.border_sub = skin_rgb(DjNative.dj_skin_color(14))
+    theme.btn = skin_rgb(DjNative.dj_skin_color(15))
+    theme.btn_hover = skin_rgb(DjNative.dj_skin_color(16))
+    theme.black = skin_rgb(DjNative.dj_skin_color(17))
+    theme.vu_off = skin_rgb(DjNative.dj_skin_color(18))
+    theme.text = skin_rgb(DjNative.dj_skin_color(19))
+    theme.text_dim = skin_rgb(DjNative.dj_skin_color(20))
+    theme.muted = skin_rgb(DjNative.dj_skin_color(21))
+    theme.red = skin_rgb(DjNative.dj_skin_color(22))
+    theme.green = skin_rgb(DjNative.dj_skin_color(23))
+    theme.amber = skin_rgb(DjNative.dj_skin_color(24))
+    theme.cyan = skin_rgb(DjNative.dj_skin_color(25))
+    theme.steel_hdr = skin_rgb(DjNative.dj_skin_color(26))
+    theme.vinyl = skin_rgb(DjNative.dj_skin_color(27))
+    theme.label = skin_rgb(DjNative.dj_skin_color(28))
+    theme.label_ink = skin_rgb(DjNative.dj_skin_color(29))
+    theme.metal = skin_rgb(DjNative.dj_skin_color(30))
+    theme.knob = skin_rgb(DjNative.dj_skin_color(31))
+    theme.deck1 = skin_rgb(DjNative.dj_skin_color(32))
+    theme.deck2 = skin_rgb(DjNative.dj_skin_color(33))
+    theme.bass = skin_rgb(DjNative.dj_skin_color(34))
+    theme.mids = skin_rgb(DjNative.dj_skin_color(35))
+    theme.treble = skin_rgb(DjNative.dj_skin_color(36))
+    theme.pad1 = skin_rgb(DjNative.dj_skin_color(37))
+    theme.pad2 = skin_rgb(DjNative.dj_skin_color(38))
+    theme.pad3 = skin_rgb(DjNative.dj_skin_color(39))
+    theme.pad4 = skin_rgb(DjNative.dj_skin_color(40))
+    theme.pad5 = skin_rgb(DjNative.dj_skin_color(41))
+    theme.pad6 = skin_rgb(DjNative.dj_skin_color(42))
+    theme.pad7 = skin_rgb(DjNative.dj_skin_color(43))
+    theme.pad8 = skin_rgb(DjNative.dj_skin_color(44))
+}
+
+
+// ui.Color stores linear sRGB. Composite translucent skins before measuring text.
+priv fn lightness(c: ui.Color) -> f32 {
+    c.r * 0.2126 + c.g * 0.7152 + c.b * 0.0722
+}
+
+pub fn surface(base: ui.Color, paint: ui.Color) -> ui.Color {
+    if paint.a >= 1.0 { return paint }
+    if paint.a <= 0.0 { return base }
+    let t = paint.a
+    ui.Color { r: base.r + (paint.r - base.r) * t, g: base.g + (paint.g - base.g) * t, b: base.b + (paint.b - base.b) * t, a: 1.0 }
+}
+
+priv fn ratio(a: f32, b: f32) -> f32 {
+    if a > b { (a + 0.05) / (b + 0.05) } else { (b + 0.05) / (a + 0.05) }
+}
+
+// Keep the chosen hue when possible. Leave headroom for display conversion and antialiasing.
+pub fn readable(ink: ui.Color, back: ui.Color) -> ui.Color {
+    contrast_ink(ink, back, 5.6)
+}
+
+pub fn platter_ink(ink: ui.Color, back: ui.Color) -> ui.Color {
+    contrast_ink(ink, back, 9.5)
+}
+
+priv fn contrast_ink(ink: ui.Color, back: ui.Color, target: f32) -> ui.Color {
+    let original = surface(back, ink)
+    let fg = lightness(original)
+    let bg = lightness(back)
+    if ratio(fg, bg) >= target { return original }
+    if bg > 0.17913 {
+        let goal = (bg + 0.05) / target - 0.05
+        if goal <= 0.0 { return ui.Color.srgb(0, 0, 0, 1.0) }
+        let scale = goal / fg
+        return ui.Color { r: original.r * scale, g: original.g * scale, b: original.b * scale, a: 1.0 }
+    }
+    let goal = target * (bg + 0.05) - 0.05
+    if goal >= 1.0 { return ui.Color.srgb(255, 255, 255, 1.0) }
+    let scale = (1.0 - goal) / (1.0 - fg)
+    ui.Color { r: 1.0 - (1.0 - original.r) * scale, g: 1.0 - (1.0 - original.g) * scale, b: 1.0 - (1.0 - original.b) * scale, a: 1.0 }
+}
+
+test "essential text stays readable on custom surfaces and preserves legible colors" {
+    let inks = [ui.Color.srgb(255,255,255,1.0), ui.Color.srgb(0,0,0,1.0), ui.Color.srgb(253,247,8,1.0), ui.Color.srgb(87,130,230,0.4), ui.Color.srgb(218,7,62,1.0)]
+    for i in 0..256 {
+        let b = i.to_u8()
+        let back = ui.Color.srgb(b, b, b, 1.0)
+        for j in 0..inks.len() {
+            let fixed = readable(inks[j], back)
+            assert ratio(lightness(fixed), lightness(back)) >= 4.5
+        }
+        assert ratio(lightness(readable(back, back)), lightness(back)) >= 4.5
+    }
+    assert readable(inks[0], inks[1]) == inks[0]
+}
+
+// Keep independently styled child text legible when a row changes on hover.
+// Preserve hue by matching the resting surface luminance when necessary.
+pub fn row_hover(base: ui.Color, hover: ui.Color) -> ui.Color {
+    let paint = surface(base, hover)
+    let y = lightness(base)
+    let h = lightness(paint)
+    if h == y { return paint }
+    if h > y { return surface(paint, ui.Color.srgb(0, 0, 0, 1.0 - y / h)) }
+    surface(paint, ui.Color.srgb(255, 255, 255, (y - h) / (1.0 - h)))
+}
+
+test "Bubblegum platter BPM, pitch and countdown stay clear against turquoise" {
+    let label = ui.Color.srgb(131, 255, 244, 1.0)
+    let inks = [ui.Color.srgb(84,235,237,1.0), ui.Color.srgb(215,0,75,1.0), ui.Color.srgb(57,3,47,1.0), label]
+    for i in 0..inks.len() {
+        let fg = platter_ink(inks[i], label)
+        assert ratio(lightness(fg), lightness(label)) >= 7.0
+    }
+}

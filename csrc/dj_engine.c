@@ -26,7 +26,7 @@
 #include <unistd.h>
 #include "youtube.h"
 
-#define DJ_APP_VERSION "0.2.6"
+#define DJ_APP_VERSION "0.3.0"
 #define DJ_ENV_BLOCK 64
 #define DJ_MAX_SPOTIFY 256
 #define DJ_OTA_MANIFEST_URL "https://raw.githubusercontent.com/AWD-tech/sanguine/main/ota/manifest.json"
@@ -287,7 +287,8 @@ static inline void sample_hermite_stereo(const float *p, uint64_t frames, double
 }
 
 /* -------------------- Data Structures (Refcounted AudioTrackBuf for Lock-Free 60fps Waveforms!) -------------------- */
-typedef struct {
+typedef struct AudioTrackBuf {
+    struct AudioTrackBuf *owner;
     _Atomic int32_t refcount;
     float *pcm;
     uint64_t frames;
@@ -322,14 +323,26 @@ static void track_buf_retain(AudioTrackBuf *tb) {
 static void track_buf_release(AudioTrackBuf *tb) {
     if (!tb) return;
     if (atomic_fetch_sub_explicit(&tb->refcount, 1, memory_order_acq_rel) == 1) {
-        free(tb->env_pk64);
-        free(tb->env_sq64);
-        free(tb->pcm);
+        if (tb->owner) track_buf_release(tb->owner);
+        else {
+            free(tb->env_pk64);
+            free(tb->env_sq64);
+            free(tb->pcm);
+        }
         free(tb);
     }
 }
 
 typedef struct {
+    bool reverse, censor, rolling, loop_edit;
+    double slip, roll_start, roll_end;
+    float bend;
+    int slot;
+    double starts[8], ends[8];
+} Performance;
+
+typedef struct {
+    Performance fx;
     AudioTrackBuf *active;
     AudioTrackBuf *ui_active; /* Retained mirror for ui_mu (zero audio_mu locks from UI/waveforms!) */
     bool playing;
@@ -589,6 +602,25 @@ typedef struct {
 
 static EngineState G;
 static bool G_inited = false;
+// One reversible load without copying the underlying audio.
+static struct {
+    int deck;
+    AudioTrackBuf *track;
+    double pos, cue, hot[DJ_MAX_CUES];
+    float pitch;
+} undo_load = {.deck = -1};
+static int last_deck;
+static AudioTrackBuf *remember_load(Deck *d, int deck) {
+    AudioTrackBuf *expired = undo_load.track;
+    undo_load.track = d->active;
+    track_buf_retain(d->active);
+    undo_load.deck = last_deck = deck;
+    undo_load.pos = d->pos;
+    undo_load.cue = d->cue_main;
+    undo_load.pitch = d->pitch;
+    memcpy(undo_load.hot, d->hot_cues, sizeof undo_load.hot);
+    return expired;
+}
 
 /* -------------------- Helpers -------------------- */
 static void ensure_dir(const char *path) {
@@ -653,7 +685,7 @@ static inline void begin_deck_xfade(Deck *d, double new_pos) {
     if (d->playing && fabs(new_pos - d->pos) > 24.0) {
         d->xfade_pos = d->pos;
         d->xfade_rem = 240;
-        d->xfade_rate = fmax(0.25, fmin(2.0, 1.0 + (double)d->pitch + (double)d->nudge));
+        d->xfade_rate = fmax(0.25, fmin(2.0, 1.0 + (double)d->pitch + (double)d->nudge + d->fx.bend));
     }
     d->pos = new_pos;
     d->scrub_target = new_pos;
@@ -672,8 +704,8 @@ static inline void sync_deck_atomics(Deck *d) {
     atomic_store_explicit(&d->a_loop_beats, d->loop_beats, memory_order_relaxed);
     atomic_store_f64(&d->a_pos_frames, d->pos);
     atomic_store_explicit(&d->a_pos_ns, clock_gettime_nsec_np(CLOCK_UPTIME_RAW), memory_order_relaxed);
-    float play_rate = (d->playing && !d->scrub_active && d->active) ? (float)fmax(0.25, fmin(2.0, 1.0 + (double)d->pitch + (double)d->nudge)) : 0.0f;
-    atomic_store_f32(&d->a_play_rate, play_rate);
+    float play_rate = (d->playing && !d->scrub_active && d->active) ? (float)fmax(0.25, fmin(2.0, 1.0 + (double)d->pitch + (double)d->nudge + d->fx.bend)) : 0.0f;
+    atomic_store_f32(&d->a_play_rate, (d->fx.reverse || d->fx.censor) ? -play_rate : play_rate);
     atomic_store_f64(&d->a_loop_start_frames, d->loop_start);
     atomic_store_f64(&d->a_loop_end_frames, d->loop_end);
     atomic_store_f32(&d->a_pitch, d->pitch);
@@ -1276,6 +1308,7 @@ static double snap_to_nearest_transient(AudioTrackBuf *tb, double frame_pos) {
 }
 
 /* -------------------- Lock-Free 2x Retina Serato RGBA Waveform Rasterizers + Pixel Bar Numbers -------------------- */
+static uint8_t band_rgb[3][3] = {{255,36,40},{56,225,112},{35,132,255}};
 static inline void serato_rgb_from_bands(float lo, float mi, float hi,
                                          uint8_t *r_out, uint8_t *g_out, uint8_t *b_out) {
     float sum = lo + mi + hi + 1e-5f;
@@ -1289,9 +1322,9 @@ static inline void serato_rgb_from_bands(float lo, float mi, float hi,
     float psum = pl + pm + ph + 1e-5f;
     pl /= psum; pm /= psum; ph /= psum;
 
-    float r = pl * 255.0f + pm * 18.0f  + ph * 20.0f;
-    float g = pl * 20.0f  + pm * 238.0f + ph * 130.0f;
-    float b = pl * 16.0f  + pm * 64.0f  + ph * 255.0f;
+    float r = pl * band_rgb[0][0] + pm * band_rgb[1][0] + ph * band_rgb[2][0];
+    float g = pl * band_rgb[0][1] + pm * band_rgb[1][1] + ph * band_rgb[2][1];
+    float b = pl * band_rgb[0][2] + pm * band_rgb[1][2] + ph * band_rgb[2][2];
     float mx = fmaxf(r, fmaxf(g, b));
     if (mx > 1.0f) {
         float sc = 250.0f / mx;
@@ -1371,7 +1404,7 @@ static void draw_bar_number_pill(uint8_t *rgba, int w, int h, int x0, int y0, in
 }
 
 /* Full 8-Color Serato Hot Cue Palette */
-static const uint8_t CUE_RGB[8][3] = {
+static uint8_t CUE_RGB[8][3] = {
     {232, 42, 48},   /* 1: Red */
     {248, 126, 26},  /* 2: Orange */
     {32, 146, 242},  /* 3: Electric Blue */
@@ -1382,10 +1415,24 @@ static const uint8_t CUE_RGB[8][3] = {
     {154, 86, 246},  /* 8: Purple */
 };
 
+// The UI thread owns waveform rendering and palette changes.
+static uint32_t wave_bed=0xff090605u;
+void dj_wave_color(int index, int rgb) {
+    if (index==11) {
+        wave_bed=0xff000000u | (rgb >> 16) | (rgb & 0xff00) | ((rgb & 255) << 16);
+        return;
+    }
+    if (index < 0 || index >= 11) return;
+    uint8_t *dst = index < 3 ? band_rgb[index] : CUE_RGB[index-3];
+    dst[0] = rgb >> 16;
+    dst[1] = rgb >> 8;
+    dst[2] = rgb;
+}
+
 static inline double deck_interp_pos_frames(const Deck *d, const AudioTrackBuf *tb) {
     double base = atomic_load_f64(&d->a_pos_frames);
     float rate = atomic_load_f32(&d->a_play_rate);
-    if (rate > 0.001f && atomic_load_explicit(&d->a_playing, memory_order_relaxed)) {
+    if (fabsf(rate) > 0.001f && atomic_load_explicit(&d->a_playing, memory_order_relaxed)) {
         uint64_t t_prev = atomic_load_explicit(&d->a_pos_ns, memory_order_relaxed);
         uint64_t t_now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
         if (t_prev > 0 && t_now > t_prev) {
@@ -1405,7 +1452,7 @@ uint64_t dj_render_scroll_wave_rgba(int32_t deck, float zoom, uint8_t *rgba, siz
 
     size_t total_px = (size_t)w * (size_t)h;
     uint32_t *px32 = (uint32_t *)rgba;
-    const uint32_t bg_px = 0xFF090605u; /* R=5, G=6, B=9, A=255 on little-endian */
+    const uint32_t bg_px = wave_bed;
     for (size_t i = 0; i < total_px; i++) px32[i] = bg_px;
     if (deck < 0 || deck > 1) return (uint64_t)(total_px * 4);
 
@@ -1707,7 +1754,7 @@ uint64_t dj_render_overview_wave_rgba(int32_t deck, float zoom, uint8_t *rgba, s
 
     size_t total_px = (size_t)w * (size_t)h;
     uint32_t *px32 = (uint32_t *)rgba;
-    const uint32_t ov_bg = 0xFF0D0908u; /* R=8, G=9, B=13, A=255 */
+    const uint32_t ov_bg = wave_bed;
     for (size_t i = 0; i < total_px; i++) px32[i] = ov_bg;
     if (deck < 0 || deck > 1) return (uint64_t)(total_px * 4);
 
@@ -2242,7 +2289,10 @@ static OSStatus audio_render_cb(void *inRefCon, AudioUnitRenderActionFlags *ioAc
                 env_gain = d->scrub_env;
                 should_render = true;
             } else if (d->playing) {
-                double target_rate = fmax(0.25, fmin(2.0, 1.0 + (double)d->pitch + (double)d->nudge));
+                double target_rate = fmax(0.25, fmin(2.0, 1.0 + (double)d->pitch + (double)d->nudge + d->fx.bend));
+                if (d->fx.censor || d->fx.rolling)
+                    d->fx.slip = fmin(d->active->frames - 4, d->fx.slip + target_rate);
+                if (d->fx.reverse || d->fx.censor) target_rate = -target_rate;
                 d->scrub_vel += (target_rate - d->scrub_vel) * 0.0035;
                 rate = d->scrub_vel;
                 d->scrub_env += (1.0f - d->scrub_env) * 0.025f;
@@ -2263,7 +2313,9 @@ static OSStatus audio_render_cb(void *inRefCon, AudioUnitRenderActionFlags *ioAc
 
             if (d->pos < 1.0) {
                 d->pos = 1.0;
+                if (rate < 0.0 && d->fx.reverse && !d->fx.censor && !d->scrub_active) d->playing = false;
                 if (rate < 0.0) rate = 0.0;
+                if (d->fx.censor && !d->scrub_active) continue;
             }
             if (d->pos >= (double)(d->active->frames - 3)) {
                 d->pos = (double)(d->active->frames - 3);
@@ -2279,7 +2331,7 @@ static OSStatus audio_render_cb(void *inRefCon, AudioUnitRenderActionFlags *ioAc
             /* Guarded WSOLA Key Lock (settled forward playback only + correlation-compensated OLA!) */
             bool use_kl = d->key_lock && !d->scrub_active && d->playing &&
                           fabsf(d->pitch) > 0.002f && rate > 0.45 &&
-                          fabs(rate - (1.0 + (double)d->pitch + (double)d->nudge)) < 0.08;
+                          fabs(rate - (1.0 + (double)d->pitch + (double)d->nudge + d->fx.bend)) < 0.08;
             if (use_kl != d->kl_was_active) {
                 d->kl_was_active = use_kl;
                 if (d->playing) {
@@ -2366,8 +2418,12 @@ static OSStatus audio_render_cb(void *inRefCon, AudioUnitRenderActionFlags *ioAc
             mix_r += r * deck_xf[di];
 
             d->pos += rate;
-            if (!d->scrub_active && d->loop_active && d->loop_end > d->loop_start + 400.0 && d->pos >= d->loop_end) {
-                double wrapped = d->loop_start + (d->pos - d->loop_end);
+            double ls = d->fx.rolling ? d->fx.roll_start : d->loop_start;
+            double le = d->fx.rolling ? d->fx.roll_end : d->loop_end;
+            if (!d->scrub_active && !d->fx.censor && (d->loop_active || d->fx.rolling) &&
+                le > ls + 400.0 && ((rate >= 0 && d->pos >= le) || (rate < 0 && d->pos <= ls))) {
+                double wrapped = rate < 0 ? le - fmod(ls - d->pos, le-ls) : ls + fmod(d->pos - le, le-ls);
+                wrapped = fmin(wrapped, (double)d->active->frames - 4);
                 d->xfade_pos = d->pos;
                 d->xfade_rem = 240;
                 d->xfade_rate = rate;
@@ -2482,7 +2538,7 @@ static OSStatus audio_render_cb(void *inRefCon, AudioUnitRenderActionFlags *ioAc
     return noErr;
 }
 
-static void start_coreaudio(void) {
+static void start_coreaudio(AudioDeviceID selected) {
     /* Request clean 512-frame IO buffer on default CoreAudio output device so AUHAL never starves at 128 frames */
     AudioObjectPropertyAddress dev_addr = {
         kAudioHardwarePropertyDefaultOutputDevice,
@@ -2491,7 +2547,7 @@ static void start_coreaudio(void) {
     };
     AudioDeviceID out_dev = kAudioObjectUnknown;
     UInt32 dev_sz = sizeof(out_dev);
-    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &dev_addr, 0, NULL, &dev_sz, &out_dev) == noErr &&
+    if (!selected && AudioObjectGetPropertyData(kAudioObjectSystemObject, &dev_addr, 0, NULL, &dev_sz, &out_dev) == noErr &&
         out_dev != kAudioObjectUnknown) {
         AudioObjectPropertyAddress buf_addr = {
             kAudioDevicePropertyBufferFrameSize,
@@ -2508,12 +2564,18 @@ static void start_coreaudio(void) {
     AudioComponentDescription desc;
     memset(&desc, 0, sizeof(desc));
     desc.componentType = kAudioUnitType_Output;
-    desc.componentSubType = kAudioUnitSubType_DefaultOutput;
+    desc.componentSubType = selected ? kAudioUnitSubType_HALOutput : kAudioUnitSubType_DefaultOutput;
     desc.componentManufacturer = kAudioUnitManufacturer_Apple;
     AudioComponent comp = AudioComponentFindNext(NULL, &desc);
     if (!comp) return;
     if (AudioComponentInstanceNew(comp, &G.output_unit) != noErr) return;
 
+    if (selected && AudioUnitSetProperty(G.output_unit, kAudioOutputUnitProperty_CurrentDevice,
+            kAudioUnitScope_Global, 0, &selected, sizeof selected) != noErr) {
+        AudioComponentInstanceDispose(G.output_unit);
+        G.output_unit = NULL;
+        return;
+    }
     UInt32 max_frames = 4096;
     AudioUnitSetProperty(G.output_unit, kAudioUnitProperty_MaximumFramesPerSlice,
                          kAudioUnitScope_Global, 0, &max_frames, sizeof(max_frames));
@@ -2528,14 +2590,14 @@ static void start_coreaudio(void) {
     fmt.mBytesPerFrame = 8;
     fmt.mChannelsPerFrame = 2;
     fmt.mBitsPerChannel = 32;
-    AudioUnitSetProperty(G.output_unit, kAudioUnitProperty_StreamFormat,
-                         kAudioUnitScope_Input, 0, &fmt, sizeof(fmt));
+    if (AudioUnitSetProperty(G.output_unit, kAudioUnitProperty_StreamFormat,
+                         kAudioUnitScope_Input, 0, &fmt, sizeof(fmt)) != noErr) return;
 
     AURenderCallbackStruct cb;
     cb.inputProc = audio_render_cb;
     cb.inputProcRefCon = NULL;
-    AudioUnitSetProperty(G.output_unit, kAudioUnitProperty_SetRenderCallback,
-                         kAudioUnitScope_Input, 0, &cb, sizeof(cb));
+    if (AudioUnitSetProperty(G.output_unit, kAudioUnitProperty_SetRenderCallback,
+                         kAudioUnitScope_Input, 0, &cb, sizeof(cb)) != noErr) return;
 
     if (AudioUnitInitialize(G.output_unit) == noErr && AudioOutputUnitStart(G.output_unit) == noErr) {
         G.audio_running = true;
@@ -2606,6 +2668,8 @@ static bool publish_track(LoadJob *job, AudioTrackBuf *tb, bool partial) {
     track_buf_retain(tb);
     pthread_mutex_lock(&G.audio_mu);
     AudioTrackBuf *old = d->active;
+    AudioTrackBuf *expired = job->buffered ? NULL : remember_load(d, di);
+    if (!job->buffered) d->fx = (Performance){0};
     tb->generation = old ? old->generation + 1 : 1;
     d->active = tb;
     d->loading = partial;
@@ -2632,6 +2696,7 @@ static bool publish_track(LoadJob *job, AudioTrackBuf *tb, bool partial) {
         for (int c = 0; c < DJ_MAX_CUES; c++) d->hot_cues[c] = -1.0;
         d->loop_active = false;
         d->loop_beats = 4;
+        d->loop_start = d->loop_end = 0;
     }
     job->buffered = tb->frames;
     sync_deck_atomics(d);
@@ -2642,6 +2707,7 @@ static bool publish_track(LoadJob *job, AudioTrackBuf *tb, bool partial) {
     pthread_mutex_unlock(&G.ui_mu);
     track_buf_release(old);
     track_buf_release(old_ui);
+    track_buf_release(expired);
     return true;
 }
 
@@ -3192,6 +3258,13 @@ static void finish_pad_load(PadLoadJob *job, float *pcm, uint64_t frames) {
 
 static void *pad_load_worker(void *arg) {
     PadLoadJob *job = (PadLoadJob *)arg;
+    if (job->url[0] == '/') {
+        uint64_t frames = 0;
+        float *pcm = decode_file_ffmpeg(job->url, &frames);
+        finish_pad_load(job, pcm, frames);
+        free(job);
+        return NULL;
+    }
     char sb_dir[DJ_STR_PATH];
     snprintf(sb_dir, sizeof(sb_dir), "%s/sounds", G.cache_dir);
     ensure_dir(sb_dir);
@@ -3656,7 +3729,7 @@ int32_t dj_init(void) {
     }
     sync_sb_atomics();
 
-    start_coreaudio();
+    start_coreaudio(0);
 
     detect_softtseek_dir();
     G.lib_scanning = true;
@@ -3737,6 +3810,9 @@ void dj_shutdown(void) {
         AudioComponentInstanceDispose(G.output_unit);
         G.audio_running = false;
     }
+    track_buf_release(undo_load.track);
+    undo_load.track = NULL;
+    undo_load.deck = -1;
     G_inited = false;
 }
 
@@ -3774,9 +3850,10 @@ void dj_deck_toggle_play(int32_t deck) {
     Deck *d = &G.decks[deck];
     if (d->active && d->active->frames > 0) {
         d->scrub_active = false;
-        if (d->pos >= (double)(d->active->frames - 10)) d->pos = d->cue_main;
+        if (d->fx.reverse && d->pos <= 1) d->pos = d->active->frames - 5;
+        if (!d->fx.reverse && d->pos >= (double)(d->active->frames - 10)) d->pos = d->cue_main;
         d->playing = !d->playing;
-        d->scrub_vel = fmax(0.25, fmin(2.0, 1.0 + (double)d->pitch));
+        d->scrub_vel = (d->fx.reverse ? -1 : 1) * fmax(0.25, fmin(2.0, 1.0 + (double)d->pitch));
         sync_deck_atomics(d);
     }
     pthread_mutex_unlock(&G.audio_mu);
@@ -4918,3 +4995,5 @@ uint64_t dj_ota_status(uint8_t *dst, size_t cap) {
     pthread_mutex_unlock(&G.data_mu);
     return n;
 }
+
+#include "performance.h"

@@ -116,6 +116,8 @@ pub enum Msg {
     SortTracks { col: i32 }
     ResetSort
     ToggleShortcuts
+    OpenStudio
+    PlayBoth
     ToggleQuickSoundboard
     ToggleDeckLock
     ToggleEditGrid { deck: i32 }
@@ -232,6 +234,17 @@ pub enum Msg {
 }
 
 pub struct AppState {
+    pub skin: Skin = Skin {}
+    pub classic_keys: bool = false
+    pub play_keys: bool = false
+    pub library_large: bool = false
+    pub all_selected: bool = false
+    pub crate_focus: bool = false
+    pub hidden_crates: Vec<str> = []
+    pub prepared: Vec<str> = []
+    pub removed: Vec<str> = []
+    pub crate_removed: Vec<str> = []
+    pub locate_deck: i32 = -1
     pub icons: IconAtlas = IconAtlas {}
     pub icons_loaded: bool = false
     pub win_w: f32 = 1440.0
@@ -349,7 +362,7 @@ pub struct AppState {
     pub shot_taken: bool = false
 
     // OTA Beta Auto-Updater State
-    pub app_version: str = "0.2.6"
+    pub app_version: str = "0.3.0"
     pub ota_state: i32 = 0
     pub ota_latest_ver: str = ""
     pub ota_status: str = ""
@@ -449,6 +462,7 @@ pub fn visible_track_indices(s: AppState) -> Vec<i32> {
             for ti in 0..s.tracks.len() {
                 if s.tracks[ti].index == sg.track_index {
                     let t = s.tracks[ti]
+                    if !in_crate(s, t.path, t.genre) { continue }
                     let key_s = camelot_label(t.cam_num, t.cam_maj)
                     if !q.is_empty() && !str_contains_ci(t.title, q) && !str_contains_ci(t.artist, q) && !str_contains_ci(t.genre, q) && !str_contains_ci(key_s, q) {
                         continue
@@ -467,7 +481,7 @@ pub fn visible_track_indices(s: AppState) -> Vec<i32> {
     for i in 0..s.tracks.len() {
         let t = s.tracks[i]
         if filter_source >= 0 && s.genre_filter.is_empty() && t.source != filter_source { continue }
-        if !s.genre_filter.is_empty() && !genre_matches_crate(t.genre, s.genre_filter) { continue }
+        if !in_crate(s, t.path, t.genre) { continue }
         let key_s = camelot_label(t.cam_num, t.cam_maj)
         if !q.is_empty() && !str_contains_ci(t.title, q) && !str_contains_ci(t.artist, q) && !str_contains_ci(t.genre, q) && !str_contains_ci(key_s, q) {
             continue
@@ -486,6 +500,7 @@ pub fn deck_bay_height(height: f32, timeline: bool) -> f32 {
 }
 
 pub fn hit_test_deck_drop(s: AppState, x: f32, y: f32) -> i32 {
+    if s.library_large { return -1 }
     let timeline = s.view_mode == ViewMode.Timeline
     let top = 55.0 + (if s.show_shortcuts { 30.0 } else { 0.0 })
     let bay_top = top + 86.0
@@ -1038,12 +1053,39 @@ priv fn run_mi_search(mut s: AppState) needs { DjNative } {
 
 pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { DjNative, ui.desktop.Host } {
     match move msg {
-        Msg.Tick => poll_engine(mut s)
+        Msg.OpenStudio => DjNative.dj_show_studio()
+        Msg.PlayBoth => {
+            let result = DjNative.dj_play_both()
+            s.status_banner = if result == 0 { "Load both decks first" } else if result == 1 { "Playing both decks" } else { "Both decks paused" }
+        }
+        Msg.Tick => {
+            let rev = s.skin.revision
+            poll_skin(mut s.skin)
+            if s.skin.revision != rev {
+                s.wf_sig_a = ""
+                s.wf_sig_b = ""
+                s.wf_ov_sig_a = ""
+                s.wf_ov_sig_b = ""
+            }
+            if DjNative.dj_key_layout() != 1 { s.library_large = false }
+            s.classic_keys = DjNative.dj_key_layout() == 2
+            s.play_keys = DjNative.dj_key_layout() == 1
+            let old_a = s.deck_a.wave_gen
+            let old_b = s.deck_b.wave_gen
+            poll_engine(mut s)
+            if old_a != s.deck_a.wave_gen || old_b != s.deck_b.wave_gen { s.locate_deck = -1 }
+            for _ in 0..64 {
+                let op = c_str_buf_256 { mut buf => DjNative.dj_next_input(mut buf) }
+                if op.is_empty() { break }
+                process_input(mut s, op, DjNative.dj_input_deck(), DjNative.dj_input_value(), mut cmds)
+            }
+        }
         Msg.WindowResized { w, h } => {
             if w > 100.0 { s.win_w = w }
             if h > 100.0 { s.win_h = h }
         }
         Msg.SelectTab { tab } => {
+            s.all_selected = false
             s.selected_row = -1
             s.active_tab = tab
             s.genre_filter = ""
@@ -1058,6 +1100,7 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
             }
         }
         Msg.SelectViewMode { mode } => {
+            s.library_large = false
             if mode == ViewMode.Soundboard { s.selected_row = -1 }
             s.view_mode = mode
             if mode == ViewMode.Soundboard {
@@ -1067,6 +1110,7 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
             }
         }
         Msg.SetGenreFilter { genre } => {
+            s.all_selected = false
             s.genre_filter = genre
             if s.active_tab == BrowseTab.Soundboard || s.active_tab == BrowseTab.YouTube || s.active_tab == BrowseTab.Spotify || s.active_tab == BrowseTab.Suggestions {
                 s.active_tab = BrowseTab.All
@@ -1565,8 +1609,9 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
         }
 
         // Selection, Keyboard Nav (strictly visible rows!) & Drag-and-Drop
-        Msg.SelectRow { row_id } => { s.selected_row = row_id }
+        Msg.SelectRow { row_id } => { s.selected_row = row_id; s.all_selected = false; s.crate_focus = false }
         Msg.StepSelectedRow { dir } => {
+            s.all_selected = false
             if s.active_tab == BrowseTab.Soundboard { return }
             if s.active_tab == BrowseTab.YouTube {
                 let n = s.yt_results.len()
@@ -1668,7 +1713,7 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
         Msg.LoadLibTrack { deck, lib_idx, force } => load_lib_into_deck(mut s, deck, lib_idx, force)
         Msg.LoadYtTrack { deck, yt_idx, force } => load_yt_into_deck(mut s, deck, yt_idx, force)
         Msg.LoadSpotifyTrack { deck, sp_idx, force } => load_spotify_into_deck(mut s, deck, sp_idx, force)
-        Msg.SearchFieldChange { change } => { let _ = s.search_field.apply_change(change) }
+        Msg.SearchFieldChange { change } => { s.all_selected = false; let _ = s.search_field.apply_change(change) }
         Msg.YtFieldChange { change } => {
             let prev_q = s.yt_field.value.clone()
             let _ = s.yt_field.apply_change(change)
@@ -1716,7 +1761,10 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
                 }
                 s.last_lib_gen = 0
                 s.status_banner = "Imported ${paths.len()} local audio item(s)"
-                poll_engine(mut s)
+                let old_a = s.deck_a.wave_gen
+            let old_b = s.deck_b.wave_gen
+            poll_engine(mut s)
+            if old_a != s.deck_a.wave_gen || old_b != s.deck_b.wave_gen { s.locate_deck = -1 }
             }
         }
         Msg.OpenSofttseek => {
@@ -1810,7 +1858,7 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
             DjNative.dj_sb_assign_myinstant(s.selected_assign_pad, mi_idx)
             let pi = s.selected_assign_pad.to_u64()
             if pi < s.pads.len() { s.pads[pi].loading = true }
-            s.status_banner = "Loading MyInstants sound → Pad F${s.selected_assign_pad + 1}"
+            s.status_banner = "Loading MyInstants sound → Pad ${s.selected_assign_pad + 1}"
         }
         Msg.PreviewMi { mi_idx } => {
             DjNative.dj_mi_preview(mi_idx)

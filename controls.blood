@@ -1,0 +1,237 @@
+namespace blood_dj
+
+pub fn crate_hidden(s: AppState, name: str) -> bool {
+    for i in 0..s.hidden_crates.len() { if s.hidden_crates[i] == name { return true } }
+    false
+}
+
+pub fn crate_excludes(s: AppState, name: str, path: str) -> bool {
+    for i in 0..s.removed.len() { if s.removed[i] == path { return true } }
+    for i in 0..s.crate_removed.len() { if s.crate_removed[i] == "${name}|${path}" { return true } }
+    false
+}
+
+pub fn in_crate(s: AppState, path: str, genre: str) -> bool {
+    if crate_excludes(s, s.genre_filter, path) { return false }
+    if s.genre_filter == "Prepare" {
+        for i in 0..s.prepared.len() { if s.prepared[i] == path { return true } }
+        return false
+    }
+    if s.genre_filter.is_empty() { return true }
+    genre_matches_crate(genre, s.genre_filter)
+}
+
+priv fn file_action(path: str, mode: i32) -> bool needs { DjNative } {
+    provide { std.mem.Arena } {
+        try {
+            let p = std.ffi.CStr.from_str(path)?
+            DjNative.dj_file_action(p, mode) == 1
+        } catch { std.Malformed { .. } => false }
+    }
+}
+
+priv fn crate_step(mut s: AppState, dir: i32, mut cmds: ui.Cmds<Msg>) needs { DjNative, ui.desktop.Host } {
+    let tabs = [BrowseTab.All, BrowseTab.Softtseek, BrowseTab.YouTube, BrowseTab.Spotify, BrowseTab.Local, BrowseTab.Suggestions, BrowseTab.Soundboard]
+    let crates = ["Prepare", "Afrobeats", "Hip-Hop", "UK Garage", "R&B", "House"]
+    let at: i32 = 0
+    if s.genre_filter.is_empty() {
+        for i in 0..tabs.len() { if tabs[i] == s.active_tab { at = i.to_i32() } }
+    } else {
+        for i in 0..crates.len() { if crates[i] == s.genre_filter { at = 7 + i.to_i32() } }
+    }
+    let next = ((at + dir + 13) % 13).to_u64()
+    for _ in 0..6 {
+        if next < 7 || !crate_hidden(s, crates[next - 7]) { break }
+        next = ((next.to_i32() + dir + 13) % 13).to_u64()
+    }
+    if next < 7 { handle_msg(mut s, Msg.SelectTab { tab: tabs[next] }, mut cmds) }
+    else {
+        handle_msg(mut s, Msg.SelectTab { tab: BrowseTab.All }, mut cmds)
+        s.genre_filter = crates[next - 7].clone()
+    }
+}
+
+priv fn library_input(mut s: AppState, op: str, val: i32) needs { DjNative } {
+    if s.crate_focus && op == "remove" {
+        if val != 0 || s.genre_filter.is_empty() || s.genre_filter == "Prepare" {
+            s.status_banner = "Select a genre crate or press Tab to select tracks"
+        } else if DjNative.dj_confirm_remove(1, 3) != 0 {
+            s.hidden_crates.push(s.genre_filter.clone())
+            s.genre_filter = ""
+            s.selected_row = -1
+            s.all_selected = false
+            s.status_banner = "Crate hidden until restart"
+        }
+        return
+    }
+    if op == "locate" {
+        let deck = if s.locate_deck < 0 { DjNative.dj_last_deck() } else { 1 - s.locate_deck }
+        s.locate_deck = deck
+        let path = if deck == 0 { s.deck_a.path } else { s.deck_b.path }
+        for i in 0..s.tracks.len() {
+            if s.tracks[i].path == path {
+                s.active_tab = BrowseTab.All
+                s.view_mode = ViewMode.Scope
+                s.search_field.set("")
+                s.genre_filter = ""
+                s.harmonic_filter_deck = -1
+                s.selected_row = s.tracks[i].index
+                s.all_selected = false
+                s.status_banner = "Deck ${deck + 1} · ${s.tracks[i].title}"
+                return
+            }
+        }
+        s.status_banner = "Deck ${deck + 1} has no local library match"
+        return
+    }
+    if s.active_tab == BrowseTab.YouTube || s.active_tab == BrowseTab.Spotify || s.active_tab == BrowseTab.Soundboard {
+        s.status_banner = "Choose a track in the local library"
+        return
+    }
+    let vis = visible_track_indices(s)
+    if op == "all" {
+        if vis.len() > 0 {
+            s.selected_row = vis[0]
+            s.all_selected = true
+            s.status_banner = "Selected ${vis.len()} visible tracks"
+        }
+        return
+    }
+    if !selection_visible(s) {
+        s.status_banner = "Select a visible library track first"
+        return
+    }
+    let many = s.all_selected && (op == "prepare" || op == "remove")
+    let count = if many { vis.len().to_i32() } else { 1 }
+    let mode = if val == 0 && s.genre_filter.is_empty() { 1 } else { val }
+    if op == "remove" && DjNative.dj_confirm_remove(count, mode) == 0 { return }
+    let changed: i32 = 0
+    for i in 0..s.tracks.len() {
+        let t = s.tracks[i]
+        if many {
+            let include = false
+            for j in 0..vis.len() { if vis[j] == t.index { include = true; break } }
+            if !include { continue }
+        } else if t.index != s.selected_row { continue }
+        if op == "sample" {
+            provide { std.mem.Arena } {
+                try {
+                    let p = std.ffi.CStr.from_str(t.path)?
+                    let title = std.ffi.CStr.from_str(t.title)?
+                    DjNative.dj_assign_local(val, p, title)
+                } catch { std.Malformed { .. } => () }
+            }
+            s.status_banner = "Loading ${t.title} on pad ${val + 1}"
+            return
+        } else if op == "finder" || op == "open" {
+            let ok = file_action(t.path, if op == "finder" { 0 } else { 1 })
+            if !ok { s.status_banner = "Could not open ${t.title}" }
+            return
+        } else if op == "prepare" {
+            let exists = false
+            for j in 0..s.prepared.len() { if s.prepared[j] == t.path { exists = true; break } }
+            if !exists { s.prepared.push(t.path.clone()); changed += 1 }
+        } else if op == "remove" {
+            if mode == 2 && !file_action(t.path, 2) { continue }
+            if mode == 0 && s.genre_filter != "Prepare" {
+                s.crate_removed.push("${s.genre_filter}|${t.path}")
+            } else {
+                let remaining: Vec<str> = []
+                for j in 0..s.prepared.len() {
+                    if s.prepared[j] != t.path { remaining.push(s.prepared[j].clone()) }
+                }
+                s.prepared = remaining
+                if mode != 0 { s.removed.push(t.path.clone()) }
+            }
+            changed += 1
+        }
+    }
+    if op == "remove" {
+        s.all_selected = false
+        s.selected_row = -1
+        s.status_banner = "Removed ${changed} of ${count} selected tracks"
+        if mode == 2 { DjNative.dj_lib_rescan() }
+    } else { s.status_banner = "Added ${changed} tracks to Prepare" }
+}
+
+pub fn process_input(mut s: AppState, op: str, d: i32, val: i32, mut cmds: ui.Cmds<Msg>) needs { DjNative, ui.desktop.Host } {
+    let unit = val.to_f32() / 127.0
+    if op == "both" { handle_msg(mut s, Msg.PlayBoth, mut cmds) }
+    else if op == "decks" {
+        s.library_large = false
+        handle_msg(mut s, Msg.SelectViewMode { mode: if s.view_mode == ViewMode.Scope { ViewMode.Timeline } else { ViewMode.Scope } }, mut cmds)
+    }
+    else if op == "library" { s.library_large = !s.library_large }
+    else if op == "level" { handle_msg(mut s, Msg.StepGain { deck: d, delta: val.to_f32() * 0.05 }, mut cmds) }
+    else if op == "unity" { handle_msg(mut s, Msg.SetGain { deck: d, val: 1.0 }, mut cmds) }
+    else if op == "stepFilter" { handle_msg(mut s, Msg.StepFilter { deck: d, delta: val.to_f32() * 0.05 }, mut cmds) }
+    else if op == "resetFilter" { handle_msg(mut s, Msg.ResetFilter { deck: d }, mut cmds) }
+    else if op == "eqUp" || op == "eqDown" { handle_msg(mut s, Msg.StepEq { deck: d, band: val, delta: if op == "eqUp" { 0.05 } else { -0.05 } }, mut cmds) }
+    else if op == "resetEq" { handle_msg(mut s, Msg.ResetEq { deck: d, band: val }, mut cmds) }
+    else if op == "kill" { handle_msg(mut s, Msg.ToggleKill { deck: d, band: val }, mut cmds) }
+    else if op == "size" { handle_msg(mut s, Msg.StepLoopBeats { deck: d, dir: val }, mut cmds) }
+    else if op == "cross" { handle_msg(mut s, Msg.StepCrossfader { delta: val.to_f32() * 0.08 }, mut cmds) }
+    else if op == "cut" { handle_msg(mut s, Msg.SetCrossfader { val: val.to_f32() }, mut cmds) }
+    else if op == "unsync" { handle_msg(mut s, Msg.UnsyncDeck { deck: d }, mut cmds) }
+    else if op == "play" { handle_msg(mut s, Msg.TogglePlay { deck: d }, mut cmds) }
+    else if op == "cue" { handle_msg(mut s, Msg.Cue { deck: d }, mut cmds) }
+    else if op == "sync" { handle_msg(mut s, Msg.SyncDeck { deck: d }, mut cmds) }
+    else if op == "hot" || op == "clear" { handle_msg(mut s, Msg.HotCue { deck: d, slot: val, clear: op == "clear" }, mut cmds) }
+    else if op == "pitch" { handle_msg(mut s, Msg.StepPitch { deck: d, delta: val.to_f32() * 0.001 }, mut cmds) }
+    else if op == "seek" { handle_msg(mut s, Msg.SeekDelta { deck: d, sec: val.to_f32() }, mut cmds) }
+    else if op == "lock" { handle_msg(mut s, Msg.ToggleKeyLock { deck: d }, mut cmds) }
+    else if op == "loop" { handle_msg(mut s, Msg.ToggleLoop { deck: d }, mut cmds) }
+    else if op == "auto" { handle_msg(mut s, Msg.ActivateLoopBeats { deck: d, beats: val }, mut cmds) }
+    else if op == "row" && !s.crate_focus { handle_msg(mut s, Msg.StepSelectedRow { dir: val }, mut cmds) }
+    else if op == "row" || op == "crate" { crate_step(mut s, val, mut cmds) }
+    else if op == "tab" {
+        s.crate_focus = !s.crate_focus
+        s.status_banner = if s.crate_focus { "Arrow keys browse sources and crates" } else { "Arrow keys browse tracks" }
+    }
+    else if op == "load" || op == "adjacent" {
+        if op == "adjacent" { handle_msg(mut s, Msg.StepSelectedRow { dir: val }, mut cmds) }
+        handle_msg(mut s, Msg.LoadSelectedToDeck { deck: d, force: false }, mut cmds)
+    }
+    else if op == "double" || op == "eject" || op == "undo" {
+        let result = DjNative.dj_replace_deck(d, if op == "double" { 1 } else if op == "undo" { 2 } else { 0 }, if s.lock_playing_deck { 1 } else { 0 })
+        s.status_banner = if result < 0 { "Playing deck locked" } else if result == 0 { "No finished track available" } else if op == "undo" { "Last load undone" } else if op == "double" { "Deck duplicated" } else { "Deck ejected" }
+        s.locate_deck = -1
+    }
+    else if op == "pad" { handle_msg(mut s, Msg.TriggerPad { pad: val }, mut cmds) }
+    else if op == "stop" { handle_msg(mut s, Msg.StopPad { pad: val }, mut cmds) }
+    else if op == "stopAll" { handle_msg(mut s, Msg.StopAllPads, mut cmds) }
+    else if op == "zoom" { handle_msg(mut s, Msg.ZoomWave { dir: val }, mut cmds) }
+    else if op == "record" { handle_msg(mut s, Msg.ToggleRecord, mut cmds) }
+    else if op == "search" { handle_msg(mut s, Msg.FocusLibSearch, mut cmds) }
+    else if op == "text" {
+        let value = s.skin.text_zoom + val.to_f32() * 0.5
+        s.skin.text_zoom = if value < -1.5 { -1.5 } else if value > 2.0 { 2.0 } else { value }
+    }
+    else if op == "grid" {
+        let was_a = s.edit_grid_a
+        s.edit_grid_a = !was_a
+        s.edit_grid_b = was_a
+    }
+    else if op == "bpm" {
+        if s.edit_grid_a || s.edit_grid_b {
+            handle_msg(mut s, Msg.ScaleBpm { deck: if s.edit_grid_a { 0 } else { 1 }, factor: if val > 0 { 2.0 } else { 0.5 } }, mut cmds)
+        } else { s.status_banner = "Press Option + Space to choose a beat grid" }
+    }
+    else if op == "exit" { DjNative.dj_confirm_exit() }
+    else if op == "faderX" { handle_msg(mut s, Msg.SetCrossfader { val: unit * 2.0 - 1.0 }, mut cmds) }
+    else if op == "faderMain" { handle_msg(mut s, Msg.SetMasterVol { val: unit * 1.2 }, mut cmds) }
+    else if op == "faderFX" { handle_msg(mut s, Msg.SetSbMasterVol { val: unit * 1.2 }, mut cmds) }
+    else if op == "faderGain" { handle_msg(mut s, Msg.SetGain { deck: d, val: unit * unit }, mut cmds) }
+    else if op == "faderPitch" {
+        let range = if d == 0 { s.deck_a.pitch_range } else { s.deck_b.pitch_range }
+        handle_msg(mut s, Msg.SetPitch { deck: d, val: (unit * 2.0 - 1.0) * range }, mut cmds)
+    }
+    else if op == "faderJog" || op == "faderDial" {
+        let amount = if op == "faderDial" { val - 64 } else if val > 63 { val - 128 } else { val }
+        handle_msg(mut s, Msg.SeekDelta { deck: d, sec: amount.to_f32() * 0.012 }, mut cmds)
+    }
+    else if op == "open" || op == "finder" || op == "sample" || op == "remove" || op == "prepare" || op == "all" || op == "locate" {
+        library_input(mut s, op, val)
+    }
+    else { s.status_banner = op.clone() }
+}
