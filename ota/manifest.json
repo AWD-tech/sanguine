@@ -1,6 +1,6 @@
 {
-  "version": "0.4.0",
-  "url": "https://github.com/AWD-tech/sanguine/releases/download/v0.4.0/Sanguine-macOS-arm64.zip",
-  "sha256": "514d3e6e7c26b09ca17cc51ea3bdee17dd687359aa37e913b403dcce24f1ab7c",
-  "notes": "New red vinyl icon and four stem pads per deck. Select Stems > Prepare Stems (macOS 13+, first use downloads 79 MB, tracks up to 8 minutes). Finish your mix before restarting."
+  "version": "0.5.0",
+  "url": "https://github.com/AWD-tech/sanguine/releases/download/v0.5.0/Sanguine-macOS-arm64.zip",
+  "sha256": "dc46bd0be8c07aff022cb1ca8044a945f8650a40cbb06e0a2ce127e2b16194a7",
+  "notes": "Physical hardware unverified. Check routing before a live set. New four-deck mixing, headphone cueing, effects, smart crates and 32 pads. Finish your mix before restarting."
 }
