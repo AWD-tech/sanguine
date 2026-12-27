@@ -373,8 +373,9 @@ priv fn draw_deck_header(deck_idx: i32, d: DeckUi, ov_img: ui.ImageId, ov_w: f32
                 v.row("dhdr-r2-${tag}", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 6.0 }) { mut v =>
                     let a_cap_raw = ((ov_w - 150.0) / 6.2).to_i64()
                     let a_cap: u64 = if a_cap_raw < 20 { 20 } else if a_cap_raw > 50 { 50 } else { a_cap_raw.to_u64() }
-                    let a_txt = if d.artist.is_empty() { if d.has_track { d.genre.clone() } else { if ov_w < 510.0 { "Ready · Drop track" } else { "Ready · Drop local, SoFTTSeek, or YouTube track" } } } else { clip_str(d.artist, a_cap) }
-                    let a_st = v.style(ui.Style {}.with_color(c_text_dim()).with_font(ui.Font.sized(11.0, ui.FACE_REGULAR)))
+                    let show_status = d.has_track && !d.load_status.is_empty() && d.load_status != "Ready"
+                    let a_txt = if show_status { clip_str(d.load_status, a_cap) } else if d.loading { "Preparing audio" } else if d.artist.is_empty() { if d.has_track { d.genre.clone() } else { if ov_w < 510.0 { "Ready · Drop track" } else { "Ready · Drop local, SoFTTSeek, or YouTube track" } } } else { clip_str(d.artist, a_cap) }
+                    let a_st = v.style(ui.Style {}.with_color(if show_status { c_amber() } else { c_text_dim() }).with_font(ui.Font.sized(11.0, ui.FACE_REGULAR)))
                     v.text("dhdr-a-${tag}", a_txt, a_st)
 
                     v.row("dhdr-r2-r-${tag}", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
@@ -1934,6 +1935,8 @@ priv fn draw_youtube_pane(s: AppState, vw: f32, mut v: ui.View<Msg>) {
                 let emp_st = v.style(ui.Style {}.with_color(if s.yt_searching { c_amber() } else { c_muted() }).with_pad_all(18.0).with_font(ui.Font.sized(11.5, ui.FACE_REGULAR)))
                 let msg = if s.yt_searching {
                     "Searching YouTube live for \"${s.yt_field.value.trim()}\"..."
+                } else if !s.yt_field.value.trim().is_empty() {
+                    s.yt_status.clone()
                 } else {
                     "Type any song title, artist, remix, or paste a YouTube URL — results appear automatically."
                 }

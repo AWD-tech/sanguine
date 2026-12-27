@@ -12,6 +12,9 @@
 #include <math.h>
 #include <pthread.h>
 #include <signal.h>
+#include <spawn.h>
+#include <crt_externs.h>
+#include <sys/wait.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -21,8 +24,9 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#include "youtube.h"
 
-#define DJ_APP_VERSION "0.2.5"
+#define DJ_APP_VERSION "0.2.6"
 #define DJ_ENV_BLOCK 64
 #define DJ_MAX_SPOTIFY 256
 #define DJ_OTA_MANIFEST_URL "https://raw.githubusercontent.com/AWD-tech/sanguine/main/ota/manifest.json"
@@ -37,8 +41,6 @@
 #define DJ_MAX_TRACKS 4096
 #define DJ_MAX_YT_RESULTS 16
 #define DJ_MAX_MI_RESULTS 16
-#define DJ_STR_SHORT 128
-#define DJ_STR_PATH 512
 #define DJ_REC_RING_FRAMES 131072
 #define DJ_LIM_LOOKAHEAD 64
 #define PI_F 3.14159265358979323846f
@@ -332,6 +334,8 @@ typedef struct {
     AudioTrackBuf *ui_active; /* Retained mirror for ui_mu (zero audio_mu locks from UI/waveforms!) */
     bool playing;
     bool loading;
+    bool buffering;
+    bool grid_edited;
     double pos;
     float pitch;          /* -0.50 .. +0.50 */
     float nudge;
@@ -453,14 +457,6 @@ typedef struct {
 } LibraryEntry;
 
 typedef struct {
-    char title[DJ_STR_SHORT];
-    char channel[DJ_STR_SHORT];
-    char url[DJ_STR_PATH];
-    char id[32];
-    float duration_sec;
-} YtEntry;
-
-typedef struct {
     char name[DJ_STR_SHORT];
     char mp3_url[DJ_STR_PATH];
 } MiEntry;
@@ -546,7 +542,7 @@ typedef struct {
 
     YtEntry yt_results[DJ_MAX_YT_RESULTS];
     int32_t yt_count;
-    bool yt_searching;
+    _Atomic bool yt_searching;
     char yt_status[DJ_STR_SHORT];
     _Atomic uint64_t yt_search_gen;
     _Atomic uint64_t a_yt_res_gen;
@@ -1952,18 +1948,15 @@ static float *decode_file_coreaudio(const char *path, uint64_t *out_frames) {
     return buf;
 }
 
-static float *decode_file_ffmpeg(const char *path, uint64_t *out_frames) {
-    float *ca_pcm = decode_file_coreaudio(path, out_frames);
-    if (ca_pcm && *out_frames >= 100) return ca_pcm;
-    free(ca_pcm);
+static float *decode_with_ffmpeg(const char *path, uint64_t *out_frames, unsigned seconds) {
     *out_frames = 0;
     if (!G.ffmpeg_path[0] || access(G.ffmpeg_path, X_OK) != 0) return NULL;
 
     char esc[DJ_STR_PATH * 2];
     shell_escape(path, esc, sizeof(esc));
     char cmd[DJ_STR_PATH * 3];
-    snprintf(cmd, sizeof(cmd), "%s -v error -i %s -f f32le -ac 2 -ar %d pipe:1",
-             G.ffmpeg_path, esc, DJ_SAMPLE_RATE);
+    snprintf(cmd, sizeof(cmd), "%s -v quiet -nostdin -i %s -t %u -f f32le -ac 2 -ar %d pipe:1",
+             G.ffmpeg_path, esc, seconds, DJ_SAMPLE_RATE);
     FILE *fp = popen(cmd, "r");
     if (!fp) return NULL;
 
@@ -1991,6 +1984,14 @@ static float *decode_file_ffmpeg(const char *path, uint64_t *out_frames) {
     if (len_floats < 2) { free(buf); return NULL; }
     *out_frames = len_floats / 2;
     return buf;
+}
+
+static float *decode_file_ffmpeg(const char *path, uint64_t *out_frames) {
+    float *ca_pcm = decode_file_coreaudio(path, out_frames);
+    if (ca_pcm && *out_frames >= 100) return ca_pcm;
+    free(ca_pcm);
+    *out_frames = 0;
+    return decode_with_ffmpeg(path, out_frames, 900);
 }
 
 /* -------------------- 8 Distinct Procedural Fallbacks -------------------- */
@@ -2266,6 +2267,7 @@ static OSStatus audio_render_cb(void *inRefCon, AudioUnitRenderActionFlags *ioAc
             }
             if (d->pos >= (double)(d->active->frames - 3)) {
                 d->pos = (double)(d->active->frames - 3);
+                if (d->buffering && d->playing && !d->scrub_active) continue;
                 if (!d->scrub_active) d->playing = false;
                 if (rate > 0.0) rate = 0.0;
             }
@@ -2551,6 +2553,7 @@ typedef struct {
     bool is_youtube;
     char yt_id[32];
     char yt_search_query[DJ_STR_PATH];
+    uint64_t buffered;
 } LoadJob;
 
 static bool load_status(const LoadJob *job, const char *status, bool failed) {
@@ -2563,6 +2566,7 @@ static bool load_status(const LoadJob *job, const char *status, bool failed) {
         if (failed) {
             pthread_mutex_lock(&G.audio_mu);
             deck->loading = false;
+            deck->buffering = false;
             atomic_store(&deck->a_loading, false);
             pthread_mutex_unlock(&G.audio_mu);
         }
@@ -2571,9 +2575,196 @@ static bool load_status(const LoadJob *job, const char *status, bool failed) {
     return current;
 }
 
+static AudioTrackBuf *prepare_track(const LoadJob *job, const char *path, float *pcm, uint64_t frames) {
+    AudioTrackBuf *tb = calloc(1, sizeof *tb);
+    if (!tb) { free(pcm); return NULL; }
+    atomic_init(&tb->refcount, 1);
+    tb->pcm = pcm;
+    tb->frames = frames;
+    tb->norm_peak = 1.0f;
+    str_copy(tb->path, sizeof(tb->path), path);
+    infer_metadata_from_path(path, tb->title, sizeof(tb->title), tb->artist, sizeof(tb->artist),
+                             tb->genre, sizeof(tb->genre), &tb->bpm, &tb->camelot_num, &tb->camelot_maj);
+    if (job->title[0]) str_copy(tb->title, sizeof(tb->title), job->title);
+    if (job->artist[0]) str_copy(tb->artist, sizeof(tb->artist), job->artist);
+    if (job->genre[0]) str_copy(tb->genre, sizeof(tb->genre), job->genre);
+    analyze_track_dsp(tb);
+    return tb;
+}
+
+// Swap immutable PCM and waveform data together. Growing the same track must
+// leave transport, hot cues, pitch, loops and any user-edited beat grid intact.
+static bool publish_track(LoadJob *job, AudioTrackBuf *tb, bool partial) {
+    int di = job->deck_idx;
+    Deck *d = &G.decks[di];
+    pthread_mutex_lock(&G.ui_mu);
+    if (G.deck_request[di] != job->request || (job->buffered && tb->frames < job->buffered)) {
+        pthread_mutex_unlock(&G.ui_mu);
+        track_buf_release(tb);
+        return false;
+    }
+    track_buf_retain(tb);
+    pthread_mutex_lock(&G.audio_mu);
+    AudioTrackBuf *old = d->active;
+    tb->generation = old ? old->generation + 1 : 1;
+    d->active = tb;
+    d->loading = partial;
+    d->buffering = partial;
+    if (job->buffered) {
+        if (d->grid_edited || d->playing || d->synced) {
+            tb->bpm = old->bpm;
+            tb->first_beat_sec = old->first_beat_sec;
+        }
+    } else {
+        d->grid_edited = false;
+        d->playing = false;
+        d->synced = false;
+        d->scrub_active = false;
+        d->scrub_vel = 0.0;
+        d->scrub_env = 0.0f;
+        d->xfade_rem = 0;
+        d->kl_inited = false;
+        d->kl_was_active = false;
+        double start_frame = partial ? 0 : (double)tb->first_beat_sec * DJ_SAMPLE_RATE;
+        if (start_frame < 0 || start_frame >= (double)tb->frames - 1000) start_frame = 0;
+        d->pos = d->cue_main = start_frame;
+        d->pitch = d->nudge = 0;
+        for (int c = 0; c < DJ_MAX_CUES; c++) d->hot_cues[c] = -1.0;
+        d->loop_active = false;
+        d->loop_beats = 4;
+    }
+    job->buffered = tb->frames;
+    sync_deck_atomics(d);
+    pthread_mutex_unlock(&G.audio_mu);
+    AudioTrackBuf *old_ui = d->ui_active;
+    d->ui_active = tb;
+    str_copy(d->load_status, sizeof d->load_status, partial ? "Playable · Buffering" : "Ready");
+    pthread_mutex_unlock(&G.ui_mu);
+    track_buf_release(old);
+    track_buf_release(old_ui);
+    return true;
+}
+
+static const char *audio_file(const char *base, char *path, off_t *size) {
+    static const char *exts[] = {"m4a", "mp3", "webm", "opus", "aac", "mp4", NULL};
+    for (int i = 0; exts[i]; ++i) {
+        struct stat st;
+        if (snprintf(path, DJ_STR_PATH, "%s.%s", base, exts[i]) >= DJ_STR_PATH) return NULL;
+        if (stat(path, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 4096) {
+            *size = st.st_size;
+            return exts[i];
+        }
+    }
+    return NULL;
+}
+
+static bool deck_current(const LoadJob *job) {
+    pthread_mutex_lock(&G.ui_mu);
+    bool current = G.deck_request[job->deck_idx] == job->request;
+    pthread_mutex_unlock(&G.ui_mu);
+    return current;
+}
+
+// Each request owns a staging directory. Only a successful, complete transfer
+// reaches the shared cache, even when both decks request the same video.
+static bool fetch_audio(LoadJob *job, const char *base, char *path) {
+    char stage[DJ_STR_PATH], source[DJ_STR_PATH], output[DJ_STR_PATH], js[DJ_STR_PATH+8];
+    if (snprintf(stage, sizeof stage, "%s.XXXXXX", base) >= DJ_STR_PATH-24 || !mkdtemp(stage)) return false;
+    snprintf(source, sizeof source, "%s/audio", stage);
+    snprintf(output, sizeof output, "%s.%%(ext)s", source);
+    char *args[32] = {G.yt_dlp_path, "--ignore-config", "--no-playlist", "--no-progress",
+        "--no-part", "--no-warnings", "--concurrent-fragments", "4", "--socket-timeout", "8",
+        "--retries", "2", "-f", "bestaudio[ext=m4a]/bestaudio", "-o", output};
+    int n = 0;
+    while (args[n]) n++;
+    if (G.node_path[0]) {
+        snprintf(js, sizeof js, "node:%s", G.node_path);
+        args[n++] = "--js-runtimes";
+        args[n++] = js;
+    }
+    args[n++] = "--";
+    args[n++] = job->path;
+
+    posix_spawn_file_actions_t io;
+    posix_spawn_file_actions_init(&io);
+    posix_spawn_file_actions_addopen(&io, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+    posix_spawn_file_actions_addopen(&io, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
+    posix_spawn_file_actions_adddup2(&io, STDOUT_FILENO, STDERR_FILENO);
+    pid_t pid;
+    posix_spawnattr_t attrs;
+    posix_spawnattr_init(&attrs);
+    posix_spawnattr_setflags(&attrs, POSIX_SPAWN_SETPGROUP);
+    posix_spawnattr_setpgroup(&attrs, 0);
+    int rc = posix_spawnp(&pid, args[0], &io, &attrs, args, *_NSGetEnviron());
+    posix_spawnattr_destroy(&attrs);
+    posix_spawn_file_actions_destroy(&io);
+    bool ok = false;
+    char file[DJ_STR_PATH];
+    off_t size = 0, next = 128 * 1024;
+    if (!rc) {
+        int status;
+        off_t previous_size = 0;
+        uint64_t progress = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        while (true) {
+            pid_t result = waitpid(pid, &status, WNOHANG);
+            if (result == -1 && errno == EINTR) continue;
+            if (result == -1) break;
+            if (result == pid) {
+                const char *ext = audio_file(source, file, &size);
+                if (WIFEXITED(status) && !WEXITSTATUS(status) && ext && deck_current(job)) {
+                    snprintf(path, DJ_STR_PATH, "%s.%s", base, ext);
+                    ok = rename(file, path) == 0;
+                }
+                break;
+            }
+            const char *ext = audio_file(source, file, &size);
+            uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+            if (size > previous_size) {
+                progress = now;
+                previous_size = size;
+            }
+            if (!deck_current(job) || now - progress > 45000000000ULL) {
+                // A one-file helper can start a child process of its own.
+                kill(-pid, SIGTERM);
+                usleep(100000);
+                kill(-pid, SIGKILL);
+                while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+                break;
+            }
+            if (ext && size >= next && G.ffmpeg_path[0] && job->buffered < 900ULL * DJ_SAMPLE_RATE) {
+                // Bound work on a fast transfer. Double the playable window only
+                // when substantially more data has arrived.
+                unsigned seconds = job->buffered ? 3 * job->buffered / DJ_SAMPLE_RATE : 12;
+                if (seconds > 900) seconds = 900;
+                uint64_t frames = 0;
+                float *pcm = decode_with_ffmpeg(file, &frames, seconds);
+                // A large first burst can already contain minutes of audio.
+                // Don't wait for twice that burst before extending a short buffer.
+                off_t step = (off_t)seconds * 16384;
+                next = size + (size < step ? size : step);
+                if (pcm && frames >= 4 * DJ_SAMPLE_RATE && frames > job->buffered && deck_current(job)) {
+                    snprintf(path, DJ_STR_PATH, "%s.%s", base, ext);
+                    AudioTrackBuf *tb = prepare_track(job, path, pcm, frames);
+                    if (tb) publish_track(job, tb, true);
+                } else free(pcm);
+            }
+            usleep(60000);
+        }
+    }
+    DIR *dir = opendir(stage);
+    if (dir) {
+        struct dirent *entry;
+        while ((entry = readdir(dir))) {
+            if (!strncmp(entry->d_name, "audio.", 6)) unlinkat(dirfd(dir), entry->d_name, 0);
+        }
+        closedir(dir);
+    }
+    rmdir(stage);
+    return ok;
+}
+
 static void *deck_load_worker(void *arg) {
     LoadJob *job = (LoadJob *)arg;
-    int di = job->deck_idx;
     char local_path[DJ_STR_PATH];
     str_copy(local_path, sizeof(local_path), job->path);
 
@@ -2619,95 +2810,38 @@ static void *deck_load_worker(void *arg) {
     }
 
     if (job->is_youtube) {
-        if (!load_status(job, "Downloading YouTube audio...", false)) { free(job); return NULL; }
-
-        char yt_dir[DJ_STR_PATH];
-        snprintf(yt_dir, sizeof(yt_dir), "%s/yt", G.cache_dir);
-        ensure_dir(yt_dir);
-        char safe_id[64];
-        if (job->yt_id[0]) str_copy(safe_id, sizeof(safe_id), job->yt_id);
-        else snprintf(safe_id, sizeof(safe_id), "yt_%llu", (unsigned long long)time(NULL));
-
-        static const char *yt_exts[] = { "m4a", "mp3", "webm", "opus", "aac", "mp4" };
-        bool cached = false;
-        struct stat st;
-        for (size_t ei = 0; ei < sizeof(yt_exts) / sizeof(yt_exts[0]); ei++) {
-            snprintf(local_path, sizeof(local_path), "%s/%s.%s", yt_dir, safe_id, yt_exts[ei]);
-            if (stat(local_path, &st) == 0 && st.st_size > 4096) {
-                cached = true;
-                break;
-            }
-        }
-        if (!cached) {
-            char esc_yt[DJ_STR_PATH * 2], esc_url[DJ_STR_PATH * 2], esc_out[DJ_STR_PATH * 2];
-            shell_escape(G.yt_dlp_path, esc_yt, sizeof(esc_yt));
-            shell_escape(job->path, esc_url, sizeof(esc_url));
-            char out_tmpl[DJ_STR_PATH];
-            snprintf(out_tmpl, sizeof(out_tmpl), "%s/%s.%%(ext)s", yt_dir, safe_id);
-            shell_escape(out_tmpl, esc_out, sizeof(esc_out));
-
-            char js_arg[DJ_STR_PATH + 32] = "";
-            if (G.node_path[0]) {
-                char esc_node[DJ_STR_PATH * 2];
-                char spec[DJ_STR_PATH + 16];
-                snprintf(spec, sizeof(spec), "node:%s", G.node_path);
-                shell_escape(spec, esc_node, sizeof(esc_node));
-                snprintf(js_arg, sizeof(js_arg), "--js-runtimes %s", esc_node);
-            }
-
-            /* Stream direct m4a/bestaudio with IPv4 + 4 concurrent fragments (no redundant MP3 transcode!) */
-            char cmd[DJ_STR_PATH * 6];
-            snprintf(cmd, sizeof(cmd),
-                     "%s -4 --no-playlist --no-warnings --concurrent-fragments 4 --socket-timeout 8 %s "
-                     "-f \"bestaudio[ext=m4a]/bestaudio\" -o %s %s >/dev/null 2>&1",
-                     esc_yt, js_arg, esc_out, esc_url);
-            int rc = system(cmd);
-            (void)rc;
-            for (size_t ei = 0; ei < sizeof(yt_exts) / sizeof(yt_exts[0]); ei++) {
-                snprintf(local_path, sizeof(local_path), "%s/%s.%s", yt_dir, safe_id, yt_exts[ei]);
-                if (stat(local_path, &st) == 0 && st.st_size > 4096) {
-                    cached = true;
-                    break;
-                }
-            }
-            if (!cached) {
-                load_status(job, "YouTube stream failed (check net/yt-dlp)", true);
-                free(job);
-                return NULL;
-            }
+        if (!load_status(job, "Buffering YouTube...", false)) { free(job); return NULL; }
+        char dir[DJ_STR_PATH], base[DJ_STR_PATH];
+        snprintf(dir, sizeof dir, "%s/yt", G.cache_dir);
+        ensure_dir(dir);
+        off_t size;
+        if (strlen(job->yt_id) != 11 || strspn(job->yt_id, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != 11 ||
+            snprintf(base, sizeof base, "%s/%s", dir, job->yt_id) >= DJ_STR_PATH-32 ||
+            (!audio_file(base, local_path, &size) && !fetch_audio(job, base, local_path))) {
+            load_status(job, job->buffered ? "Transfer interrupted · Partial audio" : "YouTube load failed · Try again", true);
+            free(job);
+            return NULL;
         }
     }
 
-    if (!load_status(job, "Analyzing 8192-bin RGB & BPM...", false)) { free(job); return NULL; }
-
+    if (!load_status(job, job->buffered ? "Playable · Finishing analysis" : "Decoding audio...", false)) {
+        free(job);
+        return NULL;
+    }
     uint64_t frames = 0;
-    float *pcm = decode_file_ffmpeg(local_path, &frames);
-    if (!pcm || frames < 100) {
+    float *pcm = job->buffered ? decode_with_ffmpeg(local_path, &frames, 900) : decode_file_ffmpeg(local_path, &frames);
+    if (!pcm || frames < 100 || frames < job->buffered) {
         free(pcm);
         load_status(job, "Load / decode failed", true);
         free(job);
         return NULL;
     }
-
-    AudioTrackBuf *tb = (AudioTrackBuf *)calloc(1, sizeof(AudioTrackBuf));
+    AudioTrackBuf *tb = prepare_track(job, local_path, pcm, frames);
     if (!tb) {
-        free(pcm);
         load_status(job, "Not enough memory to load track", true);
         free(job);
         return NULL;
     }
-    atomic_init(&tb->refcount, 1);
-    tb->pcm = pcm;
-    tb->frames = frames;
-    tb->norm_peak = 1.0f;
-    str_copy(tb->path, sizeof(tb->path), local_path);
-    infer_metadata_from_path(local_path, tb->title, sizeof(tb->title), tb->artist, sizeof(tb->artist),
-                             tb->genre, sizeof(tb->genre), &tb->bpm, &tb->camelot_num, &tb->camelot_maj);
-    if (job->title[0]) str_copy(tb->title, sizeof(tb->title), job->title);
-    if (job->artist[0]) str_copy(tb->artist, sizeof(tb->artist), job->artist);
-    if (job->genre[0]) str_copy(tb->genre, sizeof(tb->genre), job->genre);
-
-    analyze_track_dsp(tb);
 
     pthread_mutex_lock(&G.data_mu);
     for (int i = 0; i < G.lib_count; i++) {
@@ -2721,48 +2855,7 @@ static void *deck_load_worker(void *arg) {
     }
     pthread_mutex_unlock(&G.data_mu);
 
-    // A newer request can complete while this one is decoding or analyzing.
-    pthread_mutex_lock(&G.ui_mu);
-    if (G.deck_request[di] != job->request) {
-        pthread_mutex_unlock(&G.ui_mu);
-        track_buf_release(tb);
-        free(job);
-        return NULL;
-    }
-    track_buf_retain(tb);
-
-    pthread_mutex_lock(&G.audio_mu);
-    AudioTrackBuf *old = G.decks[di].active;
-    tb->generation = old ? old->generation + 1 : 1;
-    G.decks[di].active = tb;
-    G.decks[di].playing = false;
-    G.decks[di].loading = false;
-    G.decks[di].synced = false;
-    G.decks[di].scrub_active = false;
-    G.decks[di].scrub_vel = 0.0;
-    G.decks[di].scrub_env = 0.0f;
-    G.decks[di].xfade_rem = 0;
-    G.decks[di].kl_inited = false;
-    G.decks[di].kl_was_active = false;
-    double start_frame = (double)tb->first_beat_sec * (double)DJ_SAMPLE_RATE;
-    if (start_frame < 0.0 || start_frame >= (double)tb->frames - 1000.0) start_frame = 0.0;
-    G.decks[di].pos = start_frame;
-    G.decks[di].cue_main = start_frame;
-    G.decks[di].pitch = 0.0f;
-    G.decks[di].nudge = 0.0f;
-    for (int c = 0; c < DJ_MAX_CUES; c++) G.decks[di].hot_cues[c] = -1.0;
-    G.decks[di].loop_active = false;
-    G.decks[di].loop_beats = 4;
-    sync_deck_atomics(&G.decks[di]);
-    pthread_mutex_unlock(&G.audio_mu);
-
-    AudioTrackBuf *old_ui = G.decks[di].ui_active;
-    G.decks[di].ui_active = tb;
-    str_copy(G.decks[di].load_status, sizeof(G.decks[di].load_status), "Ready");
-    pthread_mutex_unlock(&G.ui_mu);
-
-    track_buf_release(old);
-    track_buf_release(old_ui);
+    publish_track(job, tb, false);
     free(job);
     return NULL;
 }
@@ -2774,6 +2867,7 @@ static void start_deck_load(LoadJob *job) {
     str_copy(deck->load_status, sizeof deck->load_status, "Loading...");
     pthread_mutex_lock(&G.audio_mu);
     deck->loading = true;
+    deck->buffering = false;
     atomic_store(&deck->a_loading, true);
     pthread_mutex_unlock(&G.audio_mu);
     pthread_mutex_unlock(&G.ui_mu);
@@ -3221,6 +3315,10 @@ typedef struct {
     uint64_t gen;
 } YtSearchReq;
 
+bool dj_yt_current(uint64_t generation) {
+    return atomic_load(&G.yt_search_gen) == generation;
+}
+
 static void *youtube_search_worker(void *arg) {
     YtSearchReq *req_in = (YtSearchReq *)arg;
     char *query = req_in->query;
@@ -3231,13 +3329,13 @@ static void *youtube_search_worker(void *arg) {
     pthread_mutex_lock(&G.data_mu);
     for (int i = 0; i < DJ_YT_CACHE_CAP; i++) {
         if (G.yt_cache[i].count > 0 && strcasecmp(G.yt_cache[i].query, query) == 0) {
-            if (atomic_load(&G.yt_search_gen) == my_gen) {
+            if (dj_yt_current(my_gen)) {
                 memcpy(G.yt_results, G.yt_cache[i].items, (size_t)G.yt_cache[i].count * sizeof(YtEntry));
                 G.yt_count = G.yt_cache[i].count;
-                G.yt_searching = false;
                 atomic_store_explicit(&G.yt_ready, G.yt_dlp_path[0] ? 1 : 0, memory_order_relaxed);
                 snprintf(G.yt_status, sizeof(G.yt_status), "Found %d YouTube tracks", G.yt_cache[i].count);
                 atomic_fetch_add(&G.a_yt_res_gen, 1);
+                G.yt_searching = false;
             }
             pthread_mutex_unlock(&G.data_mu);
             free(query);
@@ -3246,81 +3344,12 @@ static void *youtube_search_worker(void *arg) {
     }
     pthread_mutex_unlock(&G.data_mu);
 
-    char esc_q[512];
-    shell_escape(query, esc_q, sizeof(esc_q));
-
-    /* Compressed IPv4-first InnerTube JSON API (~87KB gzip vs 1.6MB HTML!) + oEmbed for direct URLs */
-    char cmd[4096];
-    snprintf(cmd, sizeof(cmd),
-             "python3 -c \""
-             "import subprocess, urllib.parse, re, json, sys\n"
-             "q = sys.argv[1].strip()\n"
-             "if not q: sys.exit(0)\n"
-             "m_url = re.search(r'(?:v=|youtu\\\\.be/|shorts/|live/)([A-Za-z0-9_-]{11})', q)\n"
-             "if m_url:\n"
-             "  vid = m_url.group(1)\n"
-             "  watch = f'https://www.youtube.com/watch?v={vid}'\n"
-             "  title, chan = f'YouTube Track ({vid})', 'YouTube'\n"
-             "  try:\n"
-             "    raw = subprocess.check_output(['/usr/bin/curl','-4','--compressed','-fsSL','--max-time','4','https://www.youtube.com/oembed?format=json&url='+urllib.parse.quote(watch)], stderr=subprocess.DEVNULL)\n"
-             "    meta = json.loads(raw)\n"
-             "    title = (meta.get('title') or title).replace('\\\\t',' ').replace('\\\\n',' ')\n"
-             "    chan = (meta.get('author_name') or chan).replace('\\\\t',' ').replace('\\\\n',' ')\n"
-             "  except Exception: pass\n"
-             "  print(f'{vid}\\\\t{title}\\\\t{chan}\\\\t180\\\\t{watch}')\n"
-             "  sys.exit(0)\n"
-             "payload = json.dumps({'context':{'client':{'clientName':'WEB','clientVersion':'2.20241201.01.00'}},'query':q})\n"
-             "raw = subprocess.check_output(['/usr/bin/curl','-4','--compressed','-fsSL','--max-time','5','-H','Content-Type: application/json','-d',payload,'https://www.youtube.com/youtubei/v1/search'], stderr=subprocess.DEVNULL)\n"
-             "data = json.loads(raw)\n"
-             "def walk(o):\n"
-             "  if isinstance(o, dict):\n"
-             "    if 'videoRenderer' in o: yield o['videoRenderer']\n"
-             "    for v in o.values(): yield from walk(v)\n"
-             "  elif isinstance(o, list):\n"
-             "    for v in o: yield from walk(v)\n"
-             "def parse_dur(s):\n"
-             "  parts = [int(x) for x in s.split(':') if x.isdigit()]\n"
-             "  t = 0\n"
-             "  for p in parts: t = t * 60 + p\n"
-             "  return t\n"
-             "seen = set()\n"
-             "for vr in walk(data):\n"
-             "  vid = vr.get('videoId','')\n"
-             "  if not vid or vid in seen: continue\n"
-             "  seen.add(vid)\n"
-             "  title = ''.join(r.get('text','') for r in vr.get('title',{}).get('runs',[])).replace('\\\\t',' ').replace('\\\\n',' ')\n"
-             "  chan = ''.join(r.get('text','') for r in vr.get('ownerText',{}).get('runs',[])).replace('\\\\t',' ').replace('\\\\n',' ') or 'YouTube'\n"
-             "  dur = parse_dur(vr.get('lengthText',{}).get('simpleText','0:00'))\n"
-             "  print(f'{vid}\\\\t{title}\\\\t{chan}\\\\t{dur}\\\\thttps://www.youtube.com/watch?v={vid}')\n"
-             "  if len(seen) >= 14: break\n"
-             "\" %s 2>/dev/null",
-             esc_q);
-
-    FILE *fp = popen(cmd, "r");
-    YtEntry tmp[DJ_MAX_YT_RESULTS];
-    int cnt = 0;
-    if (fp) {
-        char line[1024];
-        while (cnt < DJ_MAX_YT_RESULTS && fgets(line, sizeof(line), fp)) {
-            if (atomic_load(&G.yt_search_gen) != my_gen) break;
-            size_t l = strlen(line);
-            while (l > 0 && (line[l - 1] == '\n' || line[l - 1] == '\r')) line[--l] = '\0';
-            char *p1 = strchr(line, '\t'); if (!p1) continue; *p1++ = '\0';
-            char *p2 = strchr(p1, '\t');   if (!p2) continue; *p2++ = '\0';
-            char *p3 = strchr(p2, '\t');   if (!p3) continue; *p3++ = '\0';
-            char *p4 = strchr(p3, '\t');   if (!p4) continue; *p4++ = '\0';
-            str_copy(tmp[cnt].id, sizeof(tmp[cnt].id), line);
-            str_copy(tmp[cnt].title, sizeof(tmp[cnt].title), p1);
-            str_copy(tmp[cnt].channel, sizeof(tmp[cnt].channel), p2);
-            tmp[cnt].duration_sec = (float)atof(p3);
-            str_copy(tmp[cnt].url, sizeof(tmp[cnt].url), p4);
-            cnt++;
-        }
-        pclose(fp);
-    }
+    YtEntry tmp[DJ_MAX_YT_RESULTS] = {0};
+    const char *status = "No YouTube results";
+    int cnt = dj_search_metadata(query, my_gen, tmp, 14, &status);
 
     pthread_mutex_lock(&G.data_mu);
-    if (cnt > 0) {
+    if (cnt > 0 && dj_yt_current(my_gen) && strlen(query) < sizeof(G.yt_cache[0].query)) {
         int slot = G.yt_cache_next % DJ_YT_CACHE_CAP;
         G.yt_cache_next++;
         str_copy(G.yt_cache[slot].query, sizeof(G.yt_cache[slot].query), query);
@@ -3328,17 +3357,17 @@ static void *youtube_search_worker(void *arg) {
         G.yt_cache[slot].count = cnt;
     }
     /* Latest-wins guard: stale keystrokes NEVER overwrite newer typed searches! */
-    if (atomic_load(&G.yt_search_gen) == my_gen) {
+    if (dj_yt_current(my_gen)) {
         memcpy(G.yt_results, tmp, (size_t)cnt * sizeof(YtEntry));
         G.yt_count = cnt;
-        G.yt_searching = false;
         if (cnt > 0) {
             atomic_store_explicit(&G.yt_ready, G.yt_dlp_path[0] ? 1 : 0, memory_order_relaxed);
             snprintf(G.yt_status, sizeof(G.yt_status), "Found %d YouTube tracks", cnt);
         } else {
-            str_copy(G.yt_status, sizeof(G.yt_status), "No YouTube results (check connection)");
+            str_copy(G.yt_status, sizeof(G.yt_status), status);
         }
         atomic_fetch_add(&G.a_yt_res_gen, 1);
+        G.yt_searching = false;
     }
     pthread_mutex_unlock(&G.data_mu);
 
@@ -3552,10 +3581,11 @@ int32_t dj_init(void) {
     }
     char local_yt[DJ_STR_PATH];
     snprintf(local_yt, sizeof(local_yt), "%s/.local/bin/yt-dlp", home);
+    // Homebrew runs in place. The bundled one-file helper unpacks on each launch.
     const char *yt_cands[] = {
-        bundled_yt[0] ? bundled_yt : "/nonexistent",
         "/opt/homebrew/bin/yt-dlp",
         "/usr/local/bin/yt-dlp",
+        bundled_yt[0] ? bundled_yt : "/nonexistent",
         local_yt,
         NULL
     };
@@ -4048,6 +4078,7 @@ void dj_deck_set_first_beat(int32_t deck) {
     if (d->active) {
         double p = d->quantize_snap ? snap_to_nearest_transient(d->active, d->pos) : d->pos;
         d->active->first_beat_sec = (float)(p / (double)DJ_SAMPLE_RATE);
+        d->grid_edited = true;
         sync_deck_atomics(d);
     }
     pthread_mutex_unlock(&G.audio_mu);
@@ -4060,6 +4091,7 @@ void dj_deck_shift_grid(int32_t deck, float delta_ms) {
     if (d->active) {
         float beat_sec = (d->active->bpm > 20.0f) ? (60.0f / d->active->bpm) : 0.5f;
         d->active->first_beat_sec += delta_ms * 0.001f;
+        d->grid_edited = true;
         while (d->active->first_beat_sec < 0.0f) d->active->first_beat_sec += beat_sec;
         while (d->active->first_beat_sec >= beat_sec * 4.0f) d->active->first_beat_sec -= beat_sec * 4.0f;
         sync_deck_atomics(d);
@@ -4077,6 +4109,7 @@ void dj_deck_scale_bpm(int32_t deck, float factor) {
         float nb = d->active->bpm * factor;
         if (nb >= 45.0f && nb <= 220.0f) {
             d->active->bpm = roundf(nb * 100.0f) / 100.0f;
+            d->grid_edited = true;
             new_bpm = d->active->bpm;
             str_copy(path_copy, sizeof(path_copy), d->active->path);
             sync_deck_atomics(d);
@@ -4344,11 +4377,25 @@ void dj_yt_search(const char *query) {
     snprintf(G.yt_status, sizeof(G.yt_status), "Searching \"%s\"...", query);
     pthread_mutex_unlock(&G.data_mu);
     YtSearchReq *req = (YtSearchReq *)malloc(sizeof(YtSearchReq));
-    req->query = strdup(query);
-    req->gen = g;
-    pthread_t th;
-    pthread_create(&th, NULL, youtube_search_worker, req);
-    pthread_detach(th);
+    if (req) {
+        req->query = strdup(query);
+        req->gen = g;
+        pthread_t th;
+        if (req->query && pthread_create(&th, NULL, youtube_search_worker, req) == 0) {
+            pthread_detach(th);
+            return;
+        }
+        free(req->query);
+        free(req);
+    }
+    pthread_mutex_lock(&G.data_mu);
+    if (dj_yt_current(g)) {
+        G.yt_searching = false;
+        G.yt_count = 0;
+        str_copy(G.yt_status, sizeof(G.yt_status), "Could not start search. Try again.");
+        atomic_fetch_add(&G.a_yt_res_gen, 1);
+    }
+    pthread_mutex_unlock(&G.data_mu);
 }
 
 void dj_spotify_sync(const char *url) {
@@ -4597,6 +4644,14 @@ uint64_t dj_deck_title(int32_t d, uint8_t *dst, size_t cap) {
     if (d < 0 || d > 1) return 0;
     pthread_mutex_lock(&G.ui_mu);
     const char *s = G.decks[d].ui_active ? G.decks[d].ui_active->title : G.decks[d].load_status;
+    uint64_t n = copy_str_out(s, dst, cap);
+    pthread_mutex_unlock(&G.ui_mu);
+    return n;
+}
+uint64_t dj_deck_load_status(int32_t d, uint8_t *dst, size_t cap) {
+    if (d < 0 || d > 1) return 0;
+    pthread_mutex_lock(&G.ui_mu);
+    const char *s = G.decks[d].load_status;
     uint64_t n = copy_str_out(s, dst, cap);
     pthread_mutex_unlock(&G.ui_mu);
     return n;

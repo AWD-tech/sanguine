@@ -32,6 +32,7 @@ pub struct DragTrack {
 pub struct DeckUi {
     pub playing: bool = false
     pub loading: bool = false
+    pub load_status: str = ""
     pub has_track: bool = false
     pub quantize_snap: bool = true
     pub synced: bool = false
@@ -345,11 +346,10 @@ pub struct AppState {
     pub softtseek_status: i32 = 1 // 0=not found, 1=synced, 2=LIVE running
     pub yt_ready: i32 = 1         // 0=offline/missing yt-dlp, 1=ready
     pub tick_count: u64 = 0
-    pub auto_loaded_initial: bool = false
     pub shot_taken: bool = false
 
     // OTA Beta Auto-Updater State
-    pub app_version: str = "0.2.5"
+    pub app_version: str = "0.2.6"
     pub ota_state: i32 = 0
     pub ota_latest_ver: str = ""
     pub ota_status: str = ""
@@ -542,6 +542,8 @@ priv fn step_vu_peak(cur: f32, peak: f32, hold: u16) -> (f32, u16) {
 }
 
 priv fn poll_deck(d: i32, mut ui_d: DeckUi, slow: bool) needs { DjNative } {
+    let was_loading = ui_d.loading
+    let prev_wave = ui_d.wave_gen
     ui_d.playing = DjNative.dj_deck_is_playing(d) != 0
     ui_d.loading = DjNative.dj_deck_is_loading(d) != 0
     ui_d.has_track = DjNative.dj_deck_has_track(d) != 0
@@ -593,9 +595,10 @@ priv fn poll_deck(d: i32, mut ui_d: DeckUi, slow: bool) needs { DjNative } {
     ui_d.vu_peak_r = pr
     ui_d.vu_peak_hold_r = hr
 
-    if slow || ui_d.title.is_empty() || ui_d.loading {
+    if slow || ui_d.title.is_empty() || ui_d.loading || was_loading || prev_wave != ui_d.wave_gen {
         let t = c_str_buf_256 { mut buf => DjNative.dj_deck_title(d, mut buf) }
         ui_d.title = if t.is_empty() { "Drag a track here or double-click below" } else { t }
+        ui_d.load_status = c_str_buf_256 { mut buf => DjNative.dj_deck_load_status(d, mut buf) }
         ui_d.artist = c_str_buf_256 { mut buf => DjNative.dj_deck_artist(d, mut buf) }
         ui_d.genre = c_str_buf_256 { mut buf => DjNative.dj_deck_genre(d, mut buf) }
         ui_d.path = c_str_buf_512 { mut buf => DjNative.dj_deck_path(d, mut buf) }
@@ -728,9 +731,10 @@ pub fn poll_engine(mut s: AppState) needs { DjNative } {
         }
     }
 
-    let ygen = DjNative.dj_yt_gen()
+    // The worker publishes the complete row set before clearing the search flag.
     let ysrch = DjNative.dj_yt_searching() != 0
-    if ygen != s.last_yt_gen || ysrch != s.yt_searching {
+    let ygen = DjNative.dj_yt_gen()
+    if !ysrch && (ygen != s.last_yt_gen || s.yt_searching) {
         if ygen != s.last_yt_gen && s.active_tab == BrowseTab.YouTube {
             s.selected_row = -1
             s.dragging = Option.None
@@ -739,6 +743,9 @@ pub fn poll_engine(mut s: AppState) needs { DjNative } {
         s.yt_searching = ysrch
         let yst = c_str_buf_256 { mut buf => DjNative.dj_yt_status(mut buf) }
         if !yst.is_empty() { s.yt_status = yst }
+        if s.status_banner.starts_with("Searching YouTube: ") {
+            s.status_banner = s.yt_status.clone()
+        }
         let ycnt = DjNative.dj_yt_count()
         s.last_yt_count = ycnt
         let ylist: Vec<YtTrack> = Vec.with_capacity(ycnt.to_u64())
@@ -872,15 +879,6 @@ pub fn poll_engine(mut s: AppState) needs { DjNative } {
             let added = s.tracks.len() - prev_len
             s.status_banner = "SoFTTSeek instant sync: +${added} new track(s) detected"
         }
-        if !s.auto_loaded_initial && s.tracks.len() >= 1 && !s.deck_a.has_track && !s.deck_a.loading {
-            s.auto_loaded_initial = true
-            let t0 = s.tracks[0]
-            engine_load_file(0, t0.path, t0.title, t0.artist, t0.genre)
-            if s.tracks.len() >= 2 {
-                let t1 = s.tracks[1]
-                engine_load_file(1, t1.path, t1.title, t1.artist, t1.genre)
-            }
-        }
     }
 
     if slow_poll {
@@ -979,7 +977,7 @@ priv fn load_yt_into_deck(mut s: AppState, deck: i32, yt_idx: i32, force: bool) 
         let y = s.yt_results[idx]
         engine_load_youtube(deck, y.url, y.id, y.title, y.channel)
         let dn = if deck == 0 { "1" } else { "2" }
-        s.status_banner = "Streaming YouTube '${y.title}' → Deck ${dn}..."
+        s.status_banner = "YouTube → Deck ${dn} · ${y.title}"
     }
 }
 

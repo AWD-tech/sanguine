@@ -94,6 +94,42 @@ static void loads(void) {
     CHECK(dj_toggle_record() < 0);
 }
 
+extern void mock_search(int mode);
+extern int search_attempts(void);
+
+static void search(int mode, const char *query, int expected, const char *status) {
+    mock_search(mode);
+    dj_yt_search(query);
+    for (int i = 0; i < 300; ++i) {
+        usleep(10000);
+        pthread_mutex_lock(&G.data_mu);
+        bool done = !G.yt_searching;
+        pthread_mutex_unlock(&G.data_mu);
+        if (done) break;
+    }
+    CHECK(!dj_yt_searching());
+    CHECK(search_attempts() == expected);
+    CHECK(strstr(G.yt_status, status) != NULL);
+    if (mode == 0) {
+        CHECK(dj_yt_count() == 1 && !strcmp(G.yt_results[0].title, "Jazz"));
+        CHECK(dj_yt_dur(0) == 186);
+    } else if (mode == 5) {
+        CHECK(dj_yt_count() == 1 && !strcmp(G.yt_results[0].title, "Sample"));
+        CHECK(!strcmp(G.yt_results[0].channel, "Test channel"));
+        CHECK(!strcmp(G.yt_results[0].url, "https://www.youtube.com/watch?v=abcdefghijk"));
+    } else CHECK(dj_yt_count() == 0);
+}
+
+static void youtube(void) {
+    search(0, "jazz", 2, "Found 1");
+    search(1, "slow", 2, "timed out");
+    search(2, "empty", 1, "No YouTube results");
+    search(3, "invalid", 1, "unexpected response");
+    search(4, "limited", 1, "Too many");
+    search(5, "https://youtu.be/abcdefghijk?t=42", 1, "Found 1");
+    search(0, "JAZZ", 0, "Found 1");
+}
+
 int main(void) {
     pthread_mutex_init(&G.audio_mu, NULL);
     pthread_mutex_init(&G.data_mu, NULL);
@@ -102,6 +138,7 @@ int main(void) {
     folders();
     soundboard();
     loads();
+    youtube();
     if (!failures) puts("Engine tests passed");
     return failures != 0;
 }

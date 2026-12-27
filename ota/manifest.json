@@ -1,6 +1,6 @@
 {
-  "version": "0.2.5",
-  "url": "https://github.com/AWD-tech/sanguine/releases/download/v0.2.5/Sanguine-macOS-arm64.zip",
-  "sha256": "a4d1b1e01ca045b5a5c44244d98130addf23f58e73c50130744fbc6ca4068d74",
-  "notes": "Fixes recording, deck loading and drop targets, soundboard searches, preview cancellation, custom SoFTTSeek folders and mix suggestions. Stop recording before updating from v0.2.4."
+  "version": "0.2.6",
+  "url": "https://github.com/AWD-tech/sanguine/releases/download/v0.2.6/Sanguine-macOS-arm64.zip",
+  "sha256": "c82fb5527f0d25c6cde1c7675988e34008872abfcb3666edc6dc4adb25d5ea30",
+  "notes": "Starts with both decks empty. Fixes YouTube search timeouts and speeds up loading with early playback on supported tracks. Finish your mix before restarting."
 }

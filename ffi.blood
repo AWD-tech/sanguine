@@ -97,6 +97,7 @@ extern service DjNative {
     fn dj_env_shot_path(mut dst: [u8]) -> u64 = "dj_env_shot_path"
     fn dj_clock_hhmm(mut dst: [u8]) -> u64 = "dj_clock_hhmm"
     fn dj_deck_title(d: i32, mut dst: [u8]) -> u64 = "dj_deck_title"
+    fn dj_deck_load_status(d: i32, mut dst: [u8]) -> u64 = "dj_deck_load_status"
     fn dj_deck_artist(d: i32, mut dst: [u8]) -> u64 = "dj_deck_artist"
     fn dj_deck_genre(d: i32, mut dst: [u8]) -> u64 = "dj_deck_genre"
     fn dj_deck_path(d: i32, mut dst: [u8]) -> u64 = "dj_deck_path"
