@@ -30,6 +30,8 @@ pub struct DragTrack {
 }
 
 pub struct DeckUi {
+    pub jump_size: i32 = 4
+    pub headphone: bool = false
     pub show_stems: bool = false
     pub stem_status: i32 = 0
     pub stem_mask: i32 = 0
@@ -78,6 +80,8 @@ pub struct DeckUi {
 
 pub struct PadUi {
     pub index: i32
+    pub muted: bool = false
+    pub restore_vol: f32 = 0.90
     pub name: str
     pub volume: f32
     pub active_voices: i32
@@ -120,6 +124,13 @@ pub enum Msg {
     ResetSort
     ToggleShortcuts
     OpenStudio
+    OpenEffects
+    OpenLibrary
+    OpenCatalog
+    ChoosePair { base: i32 }
+    Monitor { deck: i32 }
+    SelectBank { bank: i32 }
+    PickSample
     PlayBoth
     ToggleQuickSoundboard
     ToggleDeckLock
@@ -298,11 +309,11 @@ pub struct AppState {
     pub jog_prev_angle_b: f32 = 0.0
     pub jog_accum_rad_b: f32 = 0.0
     pub jog_rim_mode_b: bool = false
-    pub beatjump_beats_a: i32 = 4
-    pub beatjump_beats_b: i32 = 4
 
-    pub deck_a: DeckUi = DeckUi {}
-    pub deck_b: DeckUi = DeckUi {}
+    pub deck_base: i32 = 0
+    pub decks: [DeckUi; 4] = [DeckUi {}, DeckUi {}, DeckUi {}, DeckUi {}]
+    pub cue_mode: i32 = 0
+    pub bank: i32 = 0
     pub crossfader: f32 = 0.0
     pub xf_curve: i32 = 0 // 0=SMOOTH, 1=CUT, 2=DIP
     pub master_vol: f32 = 0.90
@@ -354,8 +365,6 @@ pub struct AppState {
     pub mi_preview_ticks: u16 = 0u16
 
     pub pads: Vec<PadUi> = []
-    pub pad_muted: [bool; 8] = [false, false, false, false, false, false, false, false]
-    pub pad_pre_mute_vol: [f32; 8] = [0.90, 0.90, 0.90, 0.90, 0.90, 0.90, 0.90, 0.90]
     pub sb_polyphonic: bool = true
     pub sb_master_vol: f32 = 0.90
     pub sb_total_voices: i32 = 0
@@ -367,7 +376,7 @@ pub struct AppState {
     pub shot_taken: bool = false
 
     // OTA Beta Auto-Updater State
-    pub app_version: str = "0.4.0"
+    pub app_version: str = "0.5.0"
     pub ota_state: i32 = 0
     pub ota_latest_ver: str = ""
     pub ota_status: str = ""
@@ -378,10 +387,10 @@ pub fn init_state() -> AppState {
     let s = AppState {}
     s.mi_field.set("funk flex bomb")
     let pads: Vec<PadUi> = []
-    for i in 0..8 {
+    for i in 0..32 {
         pads.push(PadUi {
-            index: i.to_i32(),
-            name: "Pad ${i + 1}",
+            index: i.to_i32() % 8,
+            name: "Pad ${i % 8 + 1}",
             volume: 0.90,
             active_voices: 0,
             loading: false,
@@ -479,9 +488,9 @@ pub fn visible_track_indices(s: AppState) -> Vec<i32> {
         return out
     }
     let filter_source: i32 = if s.active_tab == BrowseTab.Softtseek { 0 } else if s.active_tab == BrowseTab.Local { 1 } else { -1 }
-    let ref_d = if s.harmonic_filter_deck == 0 { s.deck_a }
-                else if s.harmonic_filter_deck == 1 { s.deck_b }
-                else if s.suggest_ref_deck == 0 { s.deck_a } else { s.deck_b }
+    let ref_d = if s.harmonic_filter_deck == 0 { s.decks[s.deck_base.to_u64()] }
+                else if s.harmonic_filter_deck == 1 { s.decks[s.deck_base.to_u64() + 1] }
+                else if s.suggest_ref_deck == 0 { s.decks[s.deck_base.to_u64()] } else { s.decks[s.deck_base.to_u64() + 1] }
     let ref_eff_bpm = ref_d.bpm * (1.0 + ref_d.pitch)
     for i in 0..s.tracks.len() {
         let t = s.tracks[i]
@@ -507,7 +516,7 @@ pub fn deck_bay_height(height: f32, timeline: bool) -> f32 {
 pub fn hit_test_deck_drop(s: AppState, x: f32, y: f32) -> i32 {
     if s.library_large { return -1 }
     let timeline = s.view_mode == ViewMode.Timeline
-    let top = 55.0 + (if s.show_shortcuts { 30.0 } else { 0.0 })
+    let top = 87.0 + (if s.show_shortcuts { 30.0 } else { 0.0 })
     let bay_top = top + 86.0
     let bay_h = deck_bay_height(s.win_h, timeline)
     let bay_end = bay_top + bay_h
@@ -541,13 +550,13 @@ priv fn selection_visible(s: AppState) -> bool {
 }
 
 priv fn toggle_pad_mute(mut s: AppState, pi: u64) {
-    if s.pad_muted[pi] {
-        s.pads[pi].volume = s.pad_pre_mute_vol[pi]
+    if s.pads[pi].muted {
+        s.pads[pi].volume = s.pads[pi].restore_vol
     } else {
-        s.pad_pre_mute_vol[pi] = s.pads[pi].volume
+        s.pads[pi].restore_vol = s.pads[pi].volume
         s.pads[pi].volume = 0.0
     }
-    s.pad_muted[pi] = !s.pad_muted[pi]
+    s.pads[pi].muted = !s.pads[pi].muted
 }
 
 priv fn step_vu_peak(cur: f32, peak: f32, hold: u16) -> (f32, u16) {
@@ -564,6 +573,7 @@ priv fn step_vu_peak(cur: f32, peak: f32, hold: u16) -> (f32, u16) {
 priv fn poll_deck(d: i32, mut ui_d: DeckUi, slow: bool) needs { DjNative } {
     let was_loading = ui_d.loading
     let prev_wave = ui_d.wave_gen
+    ui_d.headphone = DjNative.dj_cue_enabled(d) != 0
     ui_d.stem_status = DjNative.dj_stem_status(d)
     ui_d.stem_mask = DjNative.dj_stem_mask(d)
     ui_d.playing = DjNative.dj_deck_is_playing(d) != 0
@@ -629,15 +639,15 @@ priv fn poll_deck(d: i32, mut ui_d: DeckUi, slow: bool) needs { DjNative } {
 
 priv fn rebuild_suggestions_if_needed(mut s: AppState) {
     if !s.suggest_manual_ref {
-        if s.deck_a.playing && !s.deck_b.playing {
+        if s.decks[s.deck_base.to_u64()].playing && !s.decks[s.deck_base.to_u64() + 1].playing {
             s.suggest_ref_deck = 0
-        } else if s.deck_b.playing && !s.deck_a.playing {
+        } else if s.decks[s.deck_base.to_u64() + 1].playing && !s.decks[s.deck_base.to_u64()].playing {
             s.suggest_ref_deck = 1
-        } else if s.deck_a.playing && s.deck_b.playing {
+        } else if s.decks[s.deck_base.to_u64()].playing && s.decks[s.deck_base.to_u64() + 1].playing {
             s.suggest_ref_deck = if s.crossfader > 0.25 { 1 } else { 0 }
         }
     }
-    let ref_d = if s.suggest_ref_deck == 0 { s.deck_a } else { s.deck_b }
+    let ref_d = if s.suggest_ref_deck == 0 { s.decks[s.deck_base.to_u64()] } else { s.decks[s.deck_base.to_u64() + 1] }
     let eff_bpm = ref_d.bpm * (1.0 + ref_d.pitch)
     let ref_bpm = if ref_d.has_track && eff_bpm > 40.0 { eff_bpm } else { 104.0 }
     let ref_num = if ref_d.has_track && ref_d.cam_num > 0 { ref_d.cam_num } else { 10 }
@@ -812,13 +822,13 @@ pub fn poll_engine(mut s: AppState) needs { DjNative } {
         }
         s.spotify_tracks = slist
     }
-    let prev_gen_a = s.deck_a.wave_gen
-    let prev_gen_b = s.deck_b.wave_gen
-    let prev_has_a = s.deck_a.has_track
-    let prev_has_b = s.deck_b.has_track
+    let prev_gen_a = s.decks[s.deck_base.to_u64()].wave_gen
+    let prev_gen_b = s.decks[s.deck_base.to_u64() + 1].wave_gen
+    let prev_has_a = s.decks[s.deck_base.to_u64()].has_track
+    let prev_has_b = s.decks[s.deck_base.to_u64() + 1].has_track
 
-    poll_deck(0, mut s.deck_a, slow_poll)
-    poll_deck(1, mut s.deck_b, slow_poll)
+    s.cue_mode = DjNative.dj_cue_mode()
+    for i in 0..4 { poll_deck(i.to_i32(), mut s.decks[i], slow_poll) }
 
     s.master_vu_l = DjNative.dj_master_vu(0)
     s.master_vu_r = DjNative.dj_master_vu(1)
@@ -854,7 +864,7 @@ pub fn poll_engine(mut s: AppState) needs { DjNative } {
     }
 
     // Immediate suggestion refresh when either deck loads/finishes analysis!
-    if s.deck_a.wave_gen != prev_gen_a || s.deck_b.wave_gen != prev_gen_b || s.deck_a.has_track != prev_has_a || s.deck_b.has_track != prev_has_b {
+    if s.decks[s.deck_base.to_u64()].wave_gen != prev_gen_a || s.decks[s.deck_base.to_u64() + 1].wave_gen != prev_gen_b || s.decks[s.deck_base.to_u64()].has_track != prev_has_a || s.decks[s.deck_base.to_u64() + 1].has_track != prev_has_b {
         rebuild_suggestions_if_needed(mut s)
     }
 
@@ -954,7 +964,7 @@ pub fn poll_engine(mut s: AppState) needs { DjNative } {
 
 priv fn deck_is_locked(s: AppState, deck: i32, force: bool) -> bool {
     if force || !s.lock_playing_deck { return false }
-    if deck == 0 { s.deck_a.playing } else { s.deck_b.playing }
+    s.decks[deck.to_u64()].playing
 }
 
 pub fn is_track_played(s: AppState, path: str) -> bool {
@@ -972,7 +982,7 @@ priv fn mark_path_played(mut s: AppState, path: str) {
 
 priv fn load_lib_into_deck(mut s: AppState, deck: i32, lib_idx: i32, force: bool) needs { DjNative } {
     if deck_is_locked(s, deck, force) {
-        let dn = if deck == 0 { "1" } else { "2" }
+        let dn = deck + 1
         s.status_banner = "Deck ${dn} is LOCKED while playing — hold Shift or unlock in footer"
         return
     }
@@ -981,7 +991,7 @@ priv fn load_lib_into_deck(mut s: AppState, deck: i32, lib_idx: i32, force: bool
             let t = s.tracks[i]
             engine_load_file(deck, t.path, t.title, t.artist, t.genre)
             mark_path_played(mut s, t.path)
-            let dn = if deck == 0 { "1" } else { "2" }
+            let dn = deck + 1
             s.status_banner = "Loaded '${t.title}' → Deck ${dn}"
             return
         }
@@ -990,7 +1000,7 @@ priv fn load_lib_into_deck(mut s: AppState, deck: i32, lib_idx: i32, force: bool
 
 priv fn load_yt_into_deck(mut s: AppState, deck: i32, yt_idx: i32, force: bool) needs { DjNative } {
     if deck_is_locked(s, deck, force) {
-        let dn = if deck == 0 { "1" } else { "2" }
+        let dn = deck + 1
         s.status_banner = "Deck ${dn} is LOCKED while playing — hold Shift or unlock in footer"
         return
     }
@@ -998,14 +1008,14 @@ priv fn load_yt_into_deck(mut s: AppState, deck: i32, yt_idx: i32, force: bool) 
     if idx < s.yt_results.len() {
         let y = s.yt_results[idx]
         engine_load_youtube(deck, y.url, y.id, y.title, y.channel)
-        let dn = if deck == 0 { "1" } else { "2" }
+        let dn = deck + 1
         s.status_banner = "YouTube → Deck ${dn} · ${y.title}"
     }
 }
 
 priv fn load_spotify_into_deck(mut s: AppState, deck: i32, sp_idx: i32, force: bool) needs { DjNative } {
     if deck_is_locked(s, deck, force) {
-        let dn = if deck == 0 { "1" } else { "2" }
+        let dn = deck + 1
         s.status_banner = "Deck ${dn} is LOCKED while playing — hold Shift or unlock in footer"
         return
     }
@@ -1013,16 +1023,16 @@ priv fn load_spotify_into_deck(mut s: AppState, deck: i32, sp_idx: i32, force: b
     if idx < s.spotify_tracks.len() {
         let t = s.spotify_tracks[idx]
         DjNative.dj_deck_load_spotify(deck, sp_idx)
-        let dn = if deck == 0 { "1" } else { "2" }
+        let dn = deck + 1
         s.status_banner = "Loading Spotify '${t.title}' → Deck ${dn}..."
     }
 }
 
 priv fn pick_idle_deck(s: AppState, force: bool) -> i32 {
-    if !s.deck_a.playing && (!s.deck_a.has_track || s.deck_b.playing) { return 0 }
-    if !s.deck_b.playing { return 1 }
-    if !s.deck_a.playing { return 0 }
-    if force || !s.lock_playing_deck { 0 } else { -1 }
+    if !s.decks[s.deck_base.to_u64()].playing && (!s.decks[s.deck_base.to_u64()].has_track || s.decks[s.deck_base.to_u64() + 1].playing) { return s.deck_base }
+    if !s.decks[s.deck_base.to_u64() + 1].playing { return s.deck_base + 1 }
+    if !s.decks[s.deck_base.to_u64()].playing { return s.deck_base }
+    if force || !s.lock_playing_deck { s.deck_base } else { -1 }
 }
 
 priv fn run_yt_search(mut s: AppState) needs { DjNative } {
@@ -1061,6 +1071,34 @@ priv fn run_mi_search(mut s: AppState) needs { DjNative } {
 pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { DjNative, ui.desktop.Host } {
     match move msg {
         Msg.OpenStudio => DjNative.dj_show_studio()
+        Msg.OpenEffects => DjNative.dj_show_fx()
+        Msg.OpenLibrary => DjNative.dj_show_library()
+        Msg.OpenCatalog => DjNative.dj_show_catalog()
+        Msg.ChoosePair { base } => {
+            if (base != 0 && base != 2) || base == s.deck_base { return }
+            if s.jog_active_a || s.jog_active_b || s.dragging is .Some(_) { return }
+            s.deck_base = base
+            DjNative.dj_set_deck_base(base)
+            s.edit_grid_a = false
+            s.edit_grid_b = false
+            s.last_sugg_sig = ""
+            s.locate_deck = -1
+            rebuild_suggestions_if_needed(mut s)
+            s.status_banner = "Controlling decks ${base+1} and ${base+2} · All four decks stay live"
+        }
+        Msg.Monitor { deck } => {
+            if s.cue_mode == 0 {
+                s.status_banner = "Choose split or multichannel monitoring in Studio → Cue"
+                DjNative.dj_show_hardware()
+            } else {
+                DjNative.dj_cue_toggle(deck)
+                s.decks[deck.to_u64()].headphone = DjNative.dj_cue_enabled(deck) != 0
+            }
+        }
+        Msg.SelectBank { bank } => {
+            if bank >= 0 && bank < 4 { s.bank = bank }
+        }
+        Msg.PickSample => DjNative.dj_pick_sample(s.bank * 8 + s.selected_assign_pad)
         Msg.PlayBoth => {
             let result = DjNative.dj_play_both()
             s.status_banner = if result == 0 { "Load both decks first" } else if result == 1 { "Playing both decks" } else { "Both decks paused" }
@@ -1077,10 +1115,10 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
             if DjNative.dj_key_layout() != 1 { s.library_large = false }
             s.classic_keys = DjNative.dj_key_layout() == 2
             s.play_keys = DjNative.dj_key_layout() == 1
-            let old_a = s.deck_a.wave_gen
-            let old_b = s.deck_b.wave_gen
+            let old_a = s.decks[s.deck_base.to_u64()].wave_gen
+            let old_b = s.decks[s.deck_base.to_u64() + 1].wave_gen
             poll_engine(mut s)
-            if old_a != s.deck_a.wave_gen || old_b != s.deck_b.wave_gen { s.locate_deck = -1 }
+            if old_a != s.decks[s.deck_base.to_u64()].wave_gen || old_b != s.decks[s.deck_base.to_u64() + 1].wave_gen { s.locate_deck = -1 }
             for _ in 0..64 {
                 let op = c_str_buf_256 { mut buf => DjNative.dj_next_input(mut buf) }
                 if op.is_empty() { break }
@@ -1164,7 +1202,7 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
             s.status_banner = if s.lock_playing_deck { "Playing-Deck Lock: ON (prevents accidental overwrite)" } else { "Playing-Deck Lock: OFF" }
         }
         Msg.ToggleEditGrid { deck } => {
-            if deck == 0 { s.edit_grid_a = !s.edit_grid_a } else { s.edit_grid_b = !s.edit_grid_b }
+            if deck % 2 == 0 { s.edit_grid_a = !s.edit_grid_a } else { s.edit_grid_b = !s.edit_grid_b }
         }
         Msg.ClearSearch => {
             s.search_field.set("")
@@ -1227,31 +1265,30 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
 
         Msg.TogglePlay { deck } => {
             DjNative.dj_deck_toggle_play(deck)
-            poll_deck(deck, mut if deck == 0 { s.deck_a } else { s.deck_b }, false)
-            let pth = if deck == 0 { s.deck_a.path.clone() } else { s.deck_b.path.clone() }
-            if (deck == 0 && s.deck_a.playing) || (deck == 1 && s.deck_b.playing) {
+            poll_deck(deck, mut s.decks[deck.to_u64()], false)
+            let pth = s.decks[deck.to_u64()].path.clone()
+            if s.decks[deck.to_u64()].playing {
                 mark_path_played(mut s, pth)
             }
         }
         Msg.Cue { deck } => {
             DjNative.dj_deck_cue(deck)
-            poll_deck(deck, mut if deck == 0 { s.deck_a } else { s.deck_b }, false)
+            poll_deck(deck, mut s.decks[deck.to_u64()], false)
         }
         Msg.PadMode { deck, stems } => {
-            if deck == 0 { s.deck_a.show_stems = stems } else { s.deck_b.show_stems = stems }
+            s.decks[deck.to_u64()].show_stems = stems
         }
         Msg.Stem { deck, action } => {
-            if deck == 0 { s.deck_a.show_stems = true } else { s.deck_b.show_stems = true }
+            s.decks[deck.to_u64()].show_stems = true
             DjNative.dj_stem_action(deck, action)
-            poll_deck(deck, mut if deck == 0 { s.deck_a } else { s.deck_b }, false)
+            poll_deck(deck, mut s.decks[deck.to_u64()], false)
         }
         Msg.HotCue { deck, slot, clear } => {
             DjNative.dj_deck_hot_cue(deck, slot, if clear { 1 } else { 0 })
             if !clear && slot >= 0 && slot < 8 {
-                if deck == 0 { s.deck_a.cue_flash_ticks[slot.to_u64()] = 10u8 }
-                else { s.deck_b.cue_flash_ticks[slot.to_u64()] = 10u8 }
+                s.decks[deck.to_u64()].cue_flash_ticks[slot.to_u64()] = 10u8
             }
-            poll_deck(deck, mut if deck == 0 { s.deck_a } else { s.deck_b }, false)
+            poll_deck(deck, mut s.decks[deck.to_u64()], false)
         }
         Msg.ScrubBegin { deck } => {
             DjNative.dj_deck_scrub_begin(deck)
@@ -1259,25 +1296,25 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
         Msg.ScrubOffset { deck, delta_sec } => {
             DjNative.dj_deck_scrub_offset(deck, delta_sec)
             let p = DjNative.dj_deck_pos_sec(deck)
-            if deck == 0 { s.deck_a.pos_sec = p } else { s.deck_b.pos_sec = p }
+            s.decks[deck.to_u64()].pos_sec = p
         }
         Msg.ScrubToNorm { deck, norm } => {
-            let dur = if deck == 0 { s.deck_a.dur_sec } else { s.deck_b.dur_sec }
+            let dur = s.decks[deck.to_u64()].dur_sec
             if dur > 0.1 {
                 DjNative.dj_deck_scrub_to(deck, norm * dur)
                 let p = DjNative.dj_deck_pos_sec(deck)
-                if deck == 0 { s.deck_a.pos_sec = p } else { s.deck_b.pos_sec = p }
+                s.decks[deck.to_u64()].pos_sec = p
             }
         }
         Msg.ScrubEnd { deck } => {
             DjNative.dj_deck_scrub_end(deck)
             let p = DjNative.dj_deck_pos_sec(deck)
-            if deck == 0 { s.deck_a.pos_sec = p } else { s.deck_b.pos_sec = p }
+            s.decks[deck.to_u64()].pos_sec = p
         }
 
         // True Polar-Angle Dual-Zone Jog Wheel with corner-drag & smooth spindle-crossing guards!
         Msg.JogDragStart { deck, angle, is_rim, inside, in_spindle } => {
-            if deck == 0 {
+            if deck % 2 == 0 {
                 s.jog_active_a = inside
                 s.jog_in_spindle_a = in_spindle
                 s.jog_prev_angle_a = angle
@@ -1295,102 +1332,102 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
             }
         }
         Msg.JogDragMove { deck, angle, dist } => {
-            let active = if deck == 0 { s.jog_active_a } else { s.jog_active_b }
+            let active = if deck % 2 == 0 { s.jog_active_a } else { s.jog_active_b }
             if !active { return }
             if dist < 12.0 {
-                if deck == 0 { s.jog_in_spindle_a = true } else { s.jog_in_spindle_b = true }
+                if deck % 2 == 0 { s.jog_in_spindle_a = true } else { s.jog_in_spindle_b = true }
                 return
             }
-            let was_spindle = if deck == 0 { s.jog_in_spindle_a } else { s.jog_in_spindle_b }
+            let was_spindle = if deck % 2 == 0 { s.jog_in_spindle_a } else { s.jog_in_spindle_b }
             if was_spindle {
-                if deck == 0 { s.jog_in_spindle_a = false; s.jog_prev_angle_a = angle }
+                if deck % 2 == 0 { s.jog_in_spindle_a = false; s.jog_prev_angle_a = angle }
                 else { s.jog_in_spindle_b = false; s.jog_prev_angle_b = angle }
                 return
             }
-            let prev = if deck == 0 { s.jog_prev_angle_a } else { s.jog_prev_angle_b }
+            let prev = if deck % 2 == 0 { s.jog_prev_angle_a } else { s.jog_prev_angle_b }
             let da_raw = angle - prev
             let pi: f32 = 3.14159265
             let da = if da_raw > pi { da_raw - 2.0 * pi } else if da_raw < -pi { da_raw + 2.0 * pi } else { da_raw }
-            if deck == 0 { s.jog_prev_angle_a = angle } else { s.jog_prev_angle_b = angle }
-            let is_rim = if deck == 0 { s.jog_rim_mode_a } else { s.jog_rim_mode_b }
+            if deck % 2 == 0 { s.jog_prev_angle_a = angle } else { s.jog_prev_angle_b = angle }
+            let is_rim = if deck % 2 == 0 { s.jog_rim_mode_a } else { s.jog_rim_mode_b }
             if is_rim {
                 let amt = da * 1.4
                 let cl = if amt < -0.15 { -0.15 } else if amt > 0.15 { 0.15 } else { amt }
                 DjNative.dj_deck_nudge(deck, cl)
             } else {
-                let acc = (if deck == 0 { s.jog_accum_rad_a } else { s.jog_accum_rad_b }) + da
-                if deck == 0 { s.jog_accum_rad_a = acc } else { s.jog_accum_rad_b = acc }
+                let acc = (if deck % 2 == 0 { s.jog_accum_rad_a } else { s.jog_accum_rad_b }) + da
+                if deck % 2 == 0 { s.jog_accum_rad_a = acc } else { s.jog_accum_rad_b = acc }
                 DjNative.dj_deck_scrub_offset(deck, acc / 3.4906585)
                 let p = DjNative.dj_deck_pos_sec(deck)
-                if deck == 0 { s.deck_a.pos_sec = p } else { s.deck_b.pos_sec = p }
+                s.decks[deck.to_u64()].pos_sec = p
             }
         }
         Msg.JogDragEnd { deck } => {
-            let active = if deck == 0 { s.jog_active_a } else { s.jog_active_b }
-            let is_rim = if deck == 0 { s.jog_rim_mode_a } else { s.jog_rim_mode_b }
+            let active = if deck % 2 == 0 { s.jog_active_a } else { s.jog_active_b }
+            let is_rim = if deck % 2 == 0 { s.jog_rim_mode_a } else { s.jog_rim_mode_b }
             if active && !is_rim {
                 DjNative.dj_deck_scrub_end(deck)
             }
-            if deck == 0 { s.jog_active_a = false; s.jog_in_spindle_a = false; s.jog_rim_mode_a = false }
+            if deck % 2 == 0 { s.jog_active_a = false; s.jog_in_spindle_a = false; s.jog_rim_mode_a = false }
             else { s.jog_active_b = false; s.jog_in_spindle_b = false; s.jog_rim_mode_b = false }
         }
 
         Msg.JumpTransient { deck, dir } => {
             DjNative.dj_deck_jump_transient(deck, dir)
             let p = DjNative.dj_deck_pos_sec(deck)
-            if deck == 0 { s.deck_a.pos_sec = p } else { s.deck_b.pos_sec = p }
+            s.decks[deck.to_u64()].pos_sec = p
         }
         Msg.ToggleSnap { deck } => {
             DjNative.dj_deck_toggle_snap(deck)
-            poll_deck(deck, mut if deck == 0 { s.deck_a } else { s.deck_b }, false)
+            poll_deck(deck, mut s.decks[deck.to_u64()], false)
         }
         Msg.SeekNorm { deck, norm } => {
             DjNative.dj_deck_seek_norm(deck, norm)
             let p = DjNative.dj_deck_pos_sec(deck)
-            if deck == 0 { s.deck_a.pos_sec = p } else { s.deck_b.pos_sec = p }
+            s.decks[deck.to_u64()].pos_sec = p
         }
         Msg.SeekDelta { deck, sec } => {
             DjNative.dj_deck_seek_delta_sec(deck, sec)
             let p = DjNative.dj_deck_pos_sec(deck)
-            if deck == 0 { s.deck_a.pos_sec = p } else { s.deck_b.pos_sec = p }
+            s.decks[deck.to_u64()].pos_sec = p
         }
         Msg.BeatJump { deck, beats } => {
             DjNative.dj_deck_beatjump(deck, beats)
             let p = DjNative.dj_deck_pos_sec(deck)
-            if deck == 0 { s.deck_a.pos_sec = p } else { s.deck_b.pos_sec = p }
+            s.decks[deck.to_u64()].pos_sec = p
         }
         Msg.CycleBeatJump { deck } => {
-            let cur = if deck == 0 { s.beatjump_beats_a } else { s.beatjump_beats_b }
+            let cur = s.decks[deck.to_u64()].jump_size
             let nxt = if cur == 1 { 2 } else if cur == 2 { 4 } else if cur == 4 { 8 } else if cur == 8 { 16 } else { 1 }
-            if deck == 0 { s.beatjump_beats_a = nxt } else { s.beatjump_beats_b = nxt }
+            s.decks[deck.to_u64()].jump_size = nxt
         }
         Msg.Nudge { deck, amount } => { DjNative.dj_deck_nudge(deck, amount) }
         Msg.SetPitch { deck, val } => {
-            let rng = if deck == 0 { s.deck_a.pitch_range } else { s.deck_b.pitch_range }
+            let rng = s.decks[deck.to_u64()].pitch_range
             let detented = if val > -0.0008 && val < 0.0008 { 0.0 } else { val }
             let cl = if detented < -rng { -rng } else if detented > rng { rng } else { detented }
             DjNative.dj_deck_unsync(deck)
             DjNative.dj_deck_set_pitch(deck, cl)
-            if deck == 0 { s.deck_a.pitch = cl; s.deck_a.synced = false } else { s.deck_b.pitch = cl; s.deck_b.synced = false }
+            s.decks[deck.to_u64()].pitch = cl; s.decks[deck.to_u64()].synced = false
         }
         Msg.PitchDragStart { deck, y, rect_y, rect_h, rel } => {
-            s.pitch_drag_start_val = if deck == 0 { s.deck_a.pitch } else { s.deck_b.pitch }
+            s.pitch_drag_start_val = s.decks[deck.to_u64()].pitch
             s.pitch_drag_start_y = y
             s.pitch_drag_rel = rel
             if !rel && rect_h > 24.0 {
-                let rng = if deck == 0 { s.deck_a.pitch_range } else { s.deck_b.pitch_range }
+                let rng = s.decks[deck.to_u64()].pitch_range
                 let norm = (y - rect_y - 12.0) / (rect_h - 24.0)
                 let cln = if norm < 0.0 { 0.0 } else if norm > 1.0 { 1.0 } else { norm }
                 let raw = (cln * 2.0 - 1.0) * rng
                 let det = if raw > -0.0008 && raw < 0.0008 { 0.0 } else { raw }
                 DjNative.dj_deck_unsync(deck)
                 DjNative.dj_deck_set_pitch(deck, det)
-                if deck == 0 { s.deck_a.pitch = det; s.deck_a.synced = false } else { s.deck_b.pitch = det; s.deck_b.synced = false }
+                s.decks[deck.to_u64()].pitch = det; s.decks[deck.to_u64()].synced = false
             }
         }
         Msg.PitchDragMove { deck, y, rect_y, rect_h } => {
             if rect_h <= 24.0 { return }
-            let rng = if deck == 0 { s.deck_a.pitch_range } else { s.deck_b.pitch_range }
+            let rng = s.decks[deck.to_u64()].pitch_range
             let span = rect_h - 24.0
             let raw = if s.pitch_drag_rel {
                 s.pitch_drag_start_val + ((y - s.pitch_drag_start_y) / span) * (2.0 * rng)
@@ -1403,102 +1440,92 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
             let cl = if detented < -rng { -rng } else if detented > rng { rng } else { detented }
             DjNative.dj_deck_unsync(deck)
             DjNative.dj_deck_set_pitch(deck, cl)
-            if deck == 0 { s.deck_a.pitch = cl; s.deck_a.synced = false } else { s.deck_b.pitch = cl; s.deck_b.synced = false }
+            s.decks[deck.to_u64()].pitch = cl; s.decks[deck.to_u64()].synced = false
         }
         Msg.StepPitch { deck, delta } => {
-            let rng = if deck == 0 { s.deck_a.pitch_range } else { s.deck_b.pitch_range }
-            let cur = if deck == 0 { s.deck_a.pitch } else { s.deck_b.pitch }
+            let rng = s.decks[deck.to_u64()].pitch_range
+            let cur = s.decks[deck.to_u64()].pitch
             let nv = cur + delta
             let cl = if nv < -rng { -rng } else if nv > rng { rng } else { nv }
             DjNative.dj_deck_unsync(deck)
             DjNative.dj_deck_set_pitch(deck, cl)
-            if deck == 0 { s.deck_a.pitch = cl; s.deck_a.synced = false } else { s.deck_b.pitch = cl; s.deck_b.synced = false }
+            s.decks[deck.to_u64()].pitch = cl; s.decks[deck.to_u64()].synced = false
         }
         Msg.ResetPitch { deck } => {
             DjNative.dj_deck_unsync(deck)
             DjNative.dj_deck_set_pitch(deck, 0.0)
-            if deck == 0 { s.deck_a.pitch = 0.0; s.deck_a.synced = false } else { s.deck_b.pitch = 0.0; s.deck_b.synced = false }
+            s.decks[deck.to_u64()].pitch = 0.0; s.decks[deck.to_u64()].synced = false
         }
         Msg.CyclePitchRange { deck } => {
-            let cur = if deck == 0 { s.deck_a.pitch_range } else { s.deck_b.pitch_range }
+            let cur = s.decks[deck.to_u64()].pitch_range
             let next = if cur < 0.10 { 0.16 } else if cur < 0.25 { 0.50 } else { 0.08 }
-            if deck == 0 {
-                s.deck_a.pitch_range = next
-                if s.deck_a.pitch > next { s.deck_a.pitch = next; DjNative.dj_deck_set_pitch(0, next) }
-                if s.deck_a.pitch < -next { s.deck_a.pitch = -next; DjNative.dj_deck_set_pitch(0, -next) }
-            } else {
-                s.deck_b.pitch_range = next
-                if s.deck_b.pitch > next { s.deck_b.pitch = next; DjNative.dj_deck_set_pitch(1, next) }
-                if s.deck_b.pitch < -next { s.deck_b.pitch = -next; DjNative.dj_deck_set_pitch(1, -next) }
-            }
+            s.decks[deck.to_u64()].pitch_range = next
+            if s.decks[deck.to_u64()].pitch > next { s.decks[deck.to_u64()].pitch = next; DjNative.dj_deck_set_pitch(deck, next) }
+            if s.decks[deck.to_u64()].pitch < -next { s.decks[deck.to_u64()].pitch = -next; DjNative.dj_deck_set_pitch(deck, -next) }
         }
         Msg.ToggleKeyLock { deck } => {
-            let next = if deck == 0 { !s.deck_a.key_lock } else { !s.deck_b.key_lock }
+            let next = !s.decks[deck.to_u64()].key_lock
             DjNative.dj_deck_set_key_lock(deck, if next { 1 } else { 0 })
-            if deck == 0 { s.deck_a.key_lock = next } else { s.deck_b.key_lock = next }
+            s.decks[deck.to_u64()].key_lock = next
         }
         Msg.SyncDeck { deck } => {
             DjNative.dj_deck_sync(deck)
-            poll_deck(deck, mut if deck == 0 { s.deck_a } else { s.deck_b }, false)
-            let pabs = (if deck == 0 { s.deck_a.pitch } else { s.deck_b.pitch }).abs()
-            if deck == 0 {
-                if pabs > s.deck_a.pitch_range { s.deck_a.pitch_range = if pabs <= 0.16 { 0.16 } else { 0.50 } }
-            } else {
-                if pabs > s.deck_b.pitch_range { s.deck_b.pitch_range = if pabs <= 0.16 { 0.16 } else { 0.50 } }
-            }
+            poll_deck(deck, mut s.decks[deck.to_u64()], false)
+            let pabs = (s.decks[deck.to_u64()].pitch).abs()
+            if pabs > s.decks[deck.to_u64()].pitch_range { s.decks[deck.to_u64()].pitch_range = if pabs <= 0.16 { 0.16 } else { 0.50 } }
         }
         Msg.UnsyncDeck { deck } => {
             DjNative.dj_deck_unsync(deck)
-            if deck == 0 { s.deck_a.synced = false } else { s.deck_b.synced = false }
+            s.decks[deck.to_u64()].synced = false
         }
         Msg.SetFirstBeat { deck } => {
             DjNative.dj_deck_set_first_beat(deck)
-            poll_deck(deck, mut if deck == 0 { s.deck_a } else { s.deck_b }, false)
+            poll_deck(deck, mut s.decks[deck.to_u64()], false)
             s.status_banner = "Beat 1 downbeat anchored to playhead"
         }
         Msg.ShiftGrid { deck, delta_ms } => {
             DjNative.dj_deck_shift_grid(deck, delta_ms)
-            poll_deck(deck, mut if deck == 0 { s.deck_a } else { s.deck_b }, false)
+            poll_deck(deck, mut s.decks[deck.to_u64()], false)
         }
         Msg.ScaleBpm { deck, factor } => {
             DjNative.dj_deck_scale_bpm(deck, factor)
-            poll_deck(deck, mut if deck == 0 { s.deck_a } else { s.deck_b }, false)
+            poll_deck(deck, mut s.decks[deck.to_u64()], false)
         }
         Msg.ToggleLoop { deck } => {
             DjNative.dj_deck_toggle_loop(deck)
-            poll_deck(deck, mut if deck == 0 { s.deck_a } else { s.deck_b }, false)
+            poll_deck(deck, mut s.decks[deck.to_u64()], false)
         }
         Msg.ActivateLoopBeats { deck, beats } => {
             DjNative.dj_deck_activate_loop_beats(deck, beats)
-            poll_deck(deck, mut if deck == 0 { s.deck_a } else { s.deck_b }, false)
+            poll_deck(deck, mut s.decks[deck.to_u64()], false)
         }
         Msg.StepLoopBeats { deck, dir } => {
-            let cur = if deck == 0 { s.deck_a.loop_beats } else { s.deck_b.loop_beats }
+            let cur = s.decks[deck.to_u64()].loop_beats
             let next = if dir > 0 {
                 if cur == -4 { -2 } else if cur == -2 { 1 } else if cur >= 32 { 32 } else { cur * 2 }
             } else {
                 if cur <= -4 { -4 } else if cur == -2 { -4 } else if cur == 1 { -2 } else { cur / 2 }
             }
             DjNative.dj_deck_set_loop_beats(deck, next)
-            if deck == 0 { s.deck_a.loop_beats = next } else { s.deck_b.loop_beats = next }
+            s.decks[deck.to_u64()].loop_beats = next
         }
         Msg.SetGain { deck, val } => {
             let cl = if val < 0.0 { 0.0 } else if val > 1.0 { 1.0 } else { val }
             DjNative.dj_deck_set_gain(deck, cl)
-            if deck == 0 { s.deck_a.gain = cl } else { s.deck_b.gain = cl }
+            s.decks[deck.to_u64()].gain = cl
         }
         Msg.StepGain { deck, delta } => {
-            let cur = if deck == 0 { s.deck_a.gain } else { s.deck_b.gain }
+            let cur = s.decks[deck.to_u64()].gain
             let pos = if cur <= 0.0 { 0.0 } else if cur >= 1.0 { 1.0 } else { cur.sqrt() }
             let np = pos + delta
             let clp = if np < 0.0 { 0.0 } else if np > 1.0 { 1.0 } else { np }
             let ng = clp * clp
             DjNative.dj_deck_set_gain(deck, ng)
-            if deck == 0 { s.deck_a.gain = ng } else { s.deck_b.gain = ng }
+            s.decks[deck.to_u64()].gain = ng
         }
 
         Msg.EqDragStart { deck, band } => {
-            let d = if deck == 0 { s.deck_a } else { s.deck_b }
+            let d = s.decks[deck.to_u64()]
             s.eq_drag_start_val = if band == 0 { d.eq_low } else if band == 1 { d.eq_mid } else { d.eq_high }
         }
         Msg.EqDragMove { deck, band, dx, dy, fine } => {
@@ -1507,58 +1534,46 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
             let detented = if raw > 0.975 && raw < 1.025 { 1.0 } else { raw }
             let cl = if detented < 0.0 { 0.0 } else if detented > 2.0 { 2.0 } else { detented }
             DjNative.dj_deck_set_eq(deck, band, cl)
-            if deck == 0 {
-                if band == 0 { s.deck_a.eq_low = cl } else if band == 1 { s.deck_a.eq_mid = cl } else { s.deck_a.eq_high = cl }
-            } else {
-                if band == 0 { s.deck_b.eq_low = cl } else if band == 1 { s.deck_b.eq_mid = cl } else { s.deck_b.eq_high = cl }
-            }
+            if band == 0 { s.decks[deck.to_u64()].eq_low = cl } else if band == 1 { s.decks[deck.to_u64()].eq_mid = cl } else { s.decks[deck.to_u64()].eq_high = cl }
         }
         Msg.StepEq { deck, band, delta } => {
-            let d = if deck == 0 { s.deck_a } else { s.deck_b }
+            let d = s.decks[deck.to_u64()]
             let cur = if band == 0 { d.eq_low } else if band == 1 { d.eq_mid } else { d.eq_high }
             let nv = cur + delta
             let cl = if nv < 0.0 { 0.0 } else if nv > 2.0 { 2.0 } else { nv }
             DjNative.dj_deck_set_eq(deck, band, cl)
-            if deck == 0 {
-                if band == 0 { s.deck_a.eq_low = cl } else if band == 1 { s.deck_a.eq_mid = cl } else { s.deck_a.eq_high = cl }
-            } else {
-                if band == 0 { s.deck_b.eq_low = cl } else if band == 1 { s.deck_b.eq_mid = cl } else { s.deck_b.eq_high = cl }
-            }
+            if band == 0 { s.decks[deck.to_u64()].eq_low = cl } else if band == 1 { s.decks[deck.to_u64()].eq_mid = cl } else { s.decks[deck.to_u64()].eq_high = cl }
         }
         Msg.ResetEq { deck, band } => {
             DjNative.dj_deck_set_eq(deck, band, 1.0)
-            if deck == 0 {
-                if band == 0 { s.deck_a.eq_low = 1.0 } else if band == 1 { s.deck_a.eq_mid = 1.0 } else { s.deck_a.eq_high = 1.0 }
-            } else {
-                if band == 0 { s.deck_b.eq_low = 1.0 } else if band == 1 { s.deck_b.eq_mid = 1.0 } else { s.deck_b.eq_high = 1.0 }
-            }
+            if band == 0 { s.decks[deck.to_u64()].eq_low = 1.0 } else if band == 1 { s.decks[deck.to_u64()].eq_mid = 1.0 } else { s.decks[deck.to_u64()].eq_high = 1.0 }
         }
         Msg.ToggleKill { deck, band } => {
             DjNative.dj_deck_toggle_kill(deck, band)
-            poll_deck(deck, mut if deck == 0 { s.deck_a } else { s.deck_b }, false)
+            poll_deck(deck, mut s.decks[deck.to_u64()], false)
         }
 
         Msg.FilterDragStart { deck } => {
-            s.filter_drag_start = if deck == 0 { s.deck_a.filter } else { s.deck_b.filter }
+            s.filter_drag_start = s.decks[deck.to_u64()].filter
         }
         Msg.FilterDragMove { deck, dx, dy } => {
             let raw = s.filter_drag_start + (dx - dy) / 95.0
             let det = if raw > -0.025 && raw < 0.025 { 0.0 } else { raw }
             let cl = if det < -1.0 { -1.0 } else if det > 1.0 { 1.0 } else { det }
             DjNative.dj_deck_set_filter(deck, cl)
-            if deck == 0 { s.deck_a.filter = cl } else { s.deck_b.filter = cl }
+            s.decks[deck.to_u64()].filter = cl
         }
         Msg.StepFilter { deck, delta } => {
-            let cur = if deck == 0 { s.deck_a.filter } else { s.deck_b.filter }
+            let cur = s.decks[deck.to_u64()].filter
             let raw = cur + delta
             let det = if raw > -0.03 && raw < 0.03 { 0.0 } else { raw }
             let cl = if det < -1.0 { -1.0 } else if det > 1.0 { 1.0 } else { det }
             DjNative.dj_deck_set_filter(deck, cl)
-            if deck == 0 { s.deck_a.filter = cl } else { s.deck_b.filter = cl }
+            s.decks[deck.to_u64()].filter = cl
         }
         Msg.ResetFilter { deck } => {
             DjNative.dj_deck_set_filter(deck, 0.0)
-            if deck == 0 { s.deck_a.filter = 0.0 } else { s.deck_b.filter = 0.0 }
+            s.decks[deck.to_u64()].filter = 0.0
         }
 
         Msg.SetCrossfader { val } => {
@@ -1714,11 +1729,11 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
                 let td = hit_test_deck_drop(s, x, y)
                 if td == 0 || td == 1 {
                     if d.source_kind == 2 {
-                        load_spotify_into_deck(mut s, td, d.index, force)
+                        load_spotify_into_deck(mut s, s.deck_base + td, d.index, force)
                     } else if d.source_kind == 1 {
-                        load_yt_into_deck(mut s, td, d.index, force)
+                        load_yt_into_deck(mut s, s.deck_base + td, d.index, force)
                     } else {
-                        load_lib_into_deck(mut s, td, d.index, force)
+                        load_lib_into_deck(mut s, s.deck_base + td, d.index, force)
                     }
                 }
             }
@@ -1776,10 +1791,10 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
                 }
                 s.last_lib_gen = 0
                 s.status_banner = "Imported ${paths.len()} local audio item(s)"
-                let old_a = s.deck_a.wave_gen
-            let old_b = s.deck_b.wave_gen
+                let old_a = s.decks[s.deck_base.to_u64()].wave_gen
+            let old_b = s.decks[s.deck_base.to_u64() + 1].wave_gen
             poll_engine(mut s)
-            if old_a != s.deck_a.wave_gen || old_b != s.deck_b.wave_gen { s.locate_deck = -1 }
+            if old_a != s.decks[s.deck_base.to_u64()].wave_gen || old_b != s.decks[s.deck_base.to_u64() + 1].wave_gen { s.locate_deck = -1 }
             }
         }
         Msg.OpenSofttseek => {
@@ -1800,8 +1815,8 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
             s.status_banner = if poly { "Soundboard: POLY (layer up to 64 overlapping drops)" } else { "Soundboard: MONO (clean single-voice retrigger)" }
         }
         Msg.TriggerPad { pad } => {
-            let cnt = DjNative.dj_sb_trigger(pad)
-            let pi = pad.to_u64()
+            let cnt = DjNative.dj_sb_trigger(s.bank * 8 + pad)
+            let pi = (s.bank * 8 + pad).to_u64()
             if pi < s.pads.len() {
                 s.pads[pi].active_voices = cnt
                 s.pads[pi].press_ticks = 8u8
@@ -1809,40 +1824,40 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
             s.sb_total_voices = DjNative.dj_sb_total_voices()
         }
         Msg.StopPad { pad } => {
-            DjNative.dj_sb_stop_pad(pad)
+            DjNative.dj_sb_stop_pad(s.bank * 8 + pad)
             s.sb_total_voices = DjNative.dj_sb_total_voices()
         }
         Msg.SetPadVol { pad, val } => {
             let det = if val > 0.96 && val < 1.04 { 1.0 } else { val }
             let cl = if det < 0.0 { 0.0 } else if det > 1.5 { 1.5 } else { det }
-            DjNative.dj_sb_set_pad_vol(pad, cl)
-            let pi = pad.to_u64()
+            DjNative.dj_sb_set_pad_vol(s.bank * 8 + pad, cl)
+            let pi = (s.bank * 8 + pad).to_u64()
             if pi < s.pads.len() {
                 s.pads[pi].volume = cl
-                if cl > 0.0 && pi < 8 { s.pad_muted[pi] = false }
+                if cl > 0.0 && pi < 32 { s.pads[pi].muted = false }
             }
         }
         Msg.StepPadVol { pad, delta } => {
-            let pi = pad.to_u64()
+            let pi = (s.bank * 8 + pad).to_u64()
             if pi < s.pads.len() {
                 let nv = s.pads[pi].volume + delta
                 let cl = if nv < 0.0 { 0.0 } else if nv > 1.5 { 1.5 } else { nv }
-                DjNative.dj_sb_set_pad_vol(pad, cl)
+                DjNative.dj_sb_set_pad_vol(s.bank * 8 + pad, cl)
                 s.pads[pi].volume = cl
-                if cl > 0.0 && pi < 8 { s.pad_muted[pi] = false }
+                if cl > 0.0 && pi < 32 { s.pads[pi].muted = false }
             }
         }
         Msg.ResetPadVol { pad } => {
-            DjNative.dj_sb_set_pad_vol(pad, 1.0)
-            let pi = pad.to_u64()
+            DjNative.dj_sb_set_pad_vol(s.bank * 8 + pad, 1.0)
+            let pi = (s.bank * 8 + pad).to_u64()
             if pi < s.pads.len() { s.pads[pi].volume = 1.0 }
-            if pi < 8 { s.pad_muted[pi] = false }
+            if pi < 32 { s.pads[pi].muted = false }
         }
         Msg.TogglePadMute { pad } => {
-            let pi = pad.to_u64()
-            if pi < 8 && pi < s.pads.len() {
+            let pi = (s.bank * 8 + pad).to_u64()
+            if pi < 32 && pi < s.pads.len() {
                 toggle_pad_mute(mut s, pi)
-                DjNative.dj_sb_set_pad_vol(pad, s.pads[pi].volume)
+                DjNative.dj_sb_set_pad_vol(s.bank * 8 + pad, s.pads[pi].volume)
             }
         }
         Msg.SetSbMasterVol { val } => {
@@ -1870,8 +1885,8 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
         }
         Msg.SelectAssignPad { pad } => { s.selected_assign_pad = pad }
         Msg.AssignMiToPad { mi_idx } => {
-            DjNative.dj_sb_assign_myinstant(s.selected_assign_pad, mi_idx)
-            let pi = s.selected_assign_pad.to_u64()
+            DjNative.dj_sb_assign_myinstant(s.bank * 8 + s.selected_assign_pad, mi_idx)
+            let pi = (s.bank * 8 + s.selected_assign_pad).to_u64()
             if pi < s.pads.len() { s.pads[pi].loading = true }
             s.status_banner = "Loading MyInstants sound → Pad ${s.selected_assign_pad + 1}"
         }
@@ -1889,8 +1904,8 @@ test "mute restores the precise level even for quiet and silent pads" {
     for level in [0.0f32, 0.04, 0.08, 0.75, 1.25] {
         s.pads[0].volume = level
         toggle_pad_mute(mut s, 0)
-        assert s.pad_muted[0] && s.pads[0].volume == 0.0
+        assert s.pads[0].muted && s.pads[0].volume == 0.0
         toggle_pad_mute(mut s, 0)
-        assert !s.pad_muted[0] && s.pads[0].volume == level
+        assert !s.pads[0].muted && s.pads[0].volume == level
     }
 }

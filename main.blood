@@ -30,23 +30,23 @@ priv fn refresh_waveform_textures(mut s: AppState, mut win: ui.Window) needs { D
     }
 
     // Deck 1 scrolling RGB texture + independent pixel-quantized overview signature (includes pitch!)
-    let cs_a = cues_sig(s.deck_a.hot_cues)
-    let pa_sig = (s.deck_a.pitch * 10000.0).to_i32()
-    let sig_a = "${s.deck_a.wave_gen}|${(s.deck_a.pos_sec * 120.0).to_i64()}|${(s.wave_zoom * 100.0).to_i32()}|${pa_sig}|${s.deck_a.loop_active}|${s.deck_a.loop_beats}|${(s.deck_a.first_beat_sec * 1000.0).to_i64()}|${(s.deck_a.bpm * 100.0).to_i32()}|${cs_a}"
+    let cs_a = cues_sig(s.decks[s.deck_base.to_u64()].hot_cues)
+    let pa_sig = (s.decks[s.deck_base.to_u64()].pitch * 10000.0).to_i32()
+    let sig_a = "${s.deck_base}|${s.decks[s.deck_base.to_u64()].stem_mask}|${s.decks[s.deck_base.to_u64()].wave_gen}|${(s.decks[s.deck_base.to_u64()].pos_sec * 120.0).to_i64()}|${(s.wave_zoom * 100.0).to_i32()}|${pa_sig}|${s.decks[s.deck_base.to_u64()].loop_active}|${s.decks[s.deck_base.to_u64()].loop_beats}|${(s.decks[s.deck_base.to_u64()].first_beat_sec * 1000.0).to_i64()}|${(s.decks[s.deck_base.to_u64()].bpm * 100.0).to_i32()}|${cs_a}"
     if sig_a != s.wf_sig_a || s.wf_scroll_a.is_none() {
         s.wf_sig_a = sig_a
-        let _ = DjNative.dj_render_scroll_wave_rgba(0, s.wave_zoom, mut s.wf_scroll_buf.items.slice_mut(0, WF_SCROLL_W * WF_SCROLL_H * 4), WF_SCROLL_W.to_i32(), WF_SCROLL_H.to_i32())
+        let _ = DjNative.dj_render_scroll_wave_rgba(s.deck_base + 0, s.wave_zoom, mut s.wf_scroll_buf.items.slice_mut(0, WF_SCROLL_W * WF_SCROLL_H * 4), WF_SCROLL_W.to_i32(), WF_SCROLL_H.to_i32())
         if s.wf_scroll_a.is_none() {
             s.wf_scroll_a = win.upload_image(s.wf_scroll_buf.view_of(), WF_SCROLL_W, WF_SCROLL_H)
         } else {
             s.wf_scroll_a = win.replace_image(s.wf_scroll_a, s.wf_scroll_buf.view_of(), WF_SCROLL_W, WF_SCROLL_H)
         }
     }
-    let px_a = if s.deck_a.dur_sec > 0.1 { ((s.deck_a.pos_sec / s.deck_a.dur_sec) * WF_OV_W.to_f32()).to_i32() } else { 0 }
-    let ov_sig_a = "${s.deck_a.wave_gen}|${px_a}|${(s.wave_zoom * 100.0).to_i32()}|${pa_sig}|${s.deck_a.loop_active}|${s.deck_a.loop_beats}|${cs_a}"
+    let px_a = if s.decks[s.deck_base.to_u64()].dur_sec > 0.1 { ((s.decks[s.deck_base.to_u64()].pos_sec / s.decks[s.deck_base.to_u64()].dur_sec) * WF_OV_W.to_f32()).to_i32() } else { 0 }
+    let ov_sig_a = "${s.deck_base}|${s.decks[s.deck_base.to_u64()].stem_mask}|${s.decks[s.deck_base.to_u64()].wave_gen}|${px_a}|${(s.wave_zoom * 100.0).to_i32()}|${pa_sig}|${s.decks[s.deck_base.to_u64()].loop_active}|${s.decks[s.deck_base.to_u64()].loop_beats}|${cs_a}"
     if ov_sig_a != s.wf_ov_sig_a || s.wf_ov_a.is_none() {
         s.wf_ov_sig_a = ov_sig_a
-        let _ = DjNative.dj_render_overview_wave_rgba(0, s.wave_zoom, mut s.wf_ov_buf.items.slice_mut(0, WF_OV_W * WF_OV_H * 4), WF_OV_W.to_i32(), WF_OV_H.to_i32())
+        let _ = DjNative.dj_render_overview_wave_rgba(s.deck_base + 0, s.wave_zoom, mut s.wf_ov_buf.items.slice_mut(0, WF_OV_W * WF_OV_H * 4), WF_OV_W.to_i32(), WF_OV_H.to_i32())
         if s.wf_ov_a.is_none() {
             s.wf_ov_a = win.upload_image(s.wf_ov_buf.view_of(), WF_OV_W, WF_OV_H)
         } else {
@@ -55,23 +55,23 @@ priv fn refresh_waveform_textures(mut s: AppState, mut win: ui.Window) needs { D
     }
 
     // Deck 2 scrolling RGB texture + independent pixel-quantized overview signature (includes pitch!)
-    let cs_b = cues_sig(s.deck_b.hot_cues)
-    let pb_sig = (s.deck_b.pitch * 10000.0).to_i32()
-    let sig_b = "${s.deck_b.wave_gen}|${(s.deck_b.pos_sec * 120.0).to_i64()}|${(s.wave_zoom * 100.0).to_i32()}|${pb_sig}|${s.deck_b.loop_active}|${s.deck_b.loop_beats}|${(s.deck_b.first_beat_sec * 1000.0).to_i64()}|${(s.deck_b.bpm * 100.0).to_i32()}|${cs_b}"
+    let cs_b = cues_sig(s.decks[s.deck_base.to_u64() + 1].hot_cues)
+    let pb_sig = (s.decks[s.deck_base.to_u64() + 1].pitch * 10000.0).to_i32()
+    let sig_b = "${s.deck_base}|${s.decks[s.deck_base.to_u64() + 1].stem_mask}|${s.decks[s.deck_base.to_u64() + 1].wave_gen}|${(s.decks[s.deck_base.to_u64() + 1].pos_sec * 120.0).to_i64()}|${(s.wave_zoom * 100.0).to_i32()}|${pb_sig}|${s.decks[s.deck_base.to_u64() + 1].loop_active}|${s.decks[s.deck_base.to_u64() + 1].loop_beats}|${(s.decks[s.deck_base.to_u64() + 1].first_beat_sec * 1000.0).to_i64()}|${(s.decks[s.deck_base.to_u64() + 1].bpm * 100.0).to_i32()}|${cs_b}"
     if sig_b != s.wf_sig_b || s.wf_scroll_b.is_none() {
         s.wf_sig_b = sig_b
-        let _ = DjNative.dj_render_scroll_wave_rgba(1, s.wave_zoom, mut s.wf_scroll_buf.items.slice_mut(0, WF_SCROLL_W * WF_SCROLL_H * 4), WF_SCROLL_W.to_i32(), WF_SCROLL_H.to_i32())
+        let _ = DjNative.dj_render_scroll_wave_rgba(s.deck_base + 1, s.wave_zoom, mut s.wf_scroll_buf.items.slice_mut(0, WF_SCROLL_W * WF_SCROLL_H * 4), WF_SCROLL_W.to_i32(), WF_SCROLL_H.to_i32())
         if s.wf_scroll_b.is_none() {
             s.wf_scroll_b = win.upload_image(s.wf_scroll_buf.view_of(), WF_SCROLL_W, WF_SCROLL_H)
         } else {
             s.wf_scroll_b = win.replace_image(s.wf_scroll_b, s.wf_scroll_buf.view_of(), WF_SCROLL_W, WF_SCROLL_H)
         }
     }
-    let px_b = if s.deck_b.dur_sec > 0.1 { ((s.deck_b.pos_sec / s.deck_b.dur_sec) * WF_OV_W.to_f32()).to_i32() } else { 0 }
-    let ov_sig_b = "${s.deck_b.wave_gen}|${px_b}|${(s.wave_zoom * 100.0).to_i32()}|${pb_sig}|${s.deck_b.loop_active}|${s.deck_b.loop_beats}|${cs_b}"
+    let px_b = if s.decks[s.deck_base.to_u64() + 1].dur_sec > 0.1 { ((s.decks[s.deck_base.to_u64() + 1].pos_sec / s.decks[s.deck_base.to_u64() + 1].dur_sec) * WF_OV_W.to_f32()).to_i32() } else { 0 }
+    let ov_sig_b = "${s.deck_base}|${s.decks[s.deck_base.to_u64() + 1].stem_mask}|${s.decks[s.deck_base.to_u64() + 1].wave_gen}|${px_b}|${(s.wave_zoom * 100.0).to_i32()}|${pb_sig}|${s.decks[s.deck_base.to_u64() + 1].loop_active}|${s.decks[s.deck_base.to_u64() + 1].loop_beats}|${cs_b}"
     if ov_sig_b != s.wf_ov_sig_b || s.wf_ov_b.is_none() {
         s.wf_ov_sig_b = ov_sig_b
-        let _ = DjNative.dj_render_overview_wave_rgba(1, s.wave_zoom, mut s.wf_ov_buf.items.slice_mut(0, WF_OV_W * WF_OV_H * 4), WF_OV_W.to_i32(), WF_OV_H.to_i32())
+        let _ = DjNative.dj_render_overview_wave_rgba(s.deck_base + 1, s.wave_zoom, mut s.wf_ov_buf.items.slice_mut(0, WF_OV_W * WF_OV_H * 4), WF_OV_W.to_i32(), WF_OV_H.to_i32())
         if s.wf_ov_b.is_none() {
             s.wf_ov_b = win.upload_image(s.wf_ov_buf.view_of(), WF_OV_W, WF_OV_H)
         } else {
@@ -138,7 +138,7 @@ pub fn main() -> u8 {
                         state.icons_loaded = true
                     }
                     refresh_waveform_textures(mut state, mut lw.sh)
-                    if !shot_path.is_empty() && !state.shot_taken && state.deck_a.has_track && state.deck_b.has_track && state.tick_count > 300 {
+                    if !shot_path.is_empty() && !state.shot_taken && state.decks[0].has_track && state.decks[1].has_track && state.tick_count > 300 {
                         let ok = lw.sh.screenshot(shot_path)
                         if ok { state.shot_taken = true }
                     }

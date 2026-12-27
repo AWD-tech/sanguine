@@ -1,11 +1,20 @@
 namespace blood_dj
 
 extern service DjNative {
+    fn dj_set_deck_base(base: i32) = "dj_set_deck_base"
+    fn dj_cue_enabled(deck: i32) -> i32 = "dj_cue_enabled"
+    fn dj_cue_toggle(deck: i32) = "dj_cue_toggle"
+    fn dj_cue_mode() -> i32 = "dj_cue_mode"
+    fn dj_show_fx() = "dj_show_fx"
+    fn dj_show_library() = "dj_show_library"
+    fn dj_show_catalog() = "dj_show_catalog"
+    fn dj_pick_sample(pad: i32) = "dj_pick_sample"
     fn dj_stem_status(deck: i32) -> i32 = "dj_stem_status"
     fn dj_stem_mask(deck: i32) -> i32 = "dj_stem_mask"
     fn dj_stem_action(deck: i32, action: i32) = "dj_stem_action"
     fn dj_start_controls() = "dj_start_controls"
     fn dj_set_typing(on: i32) = "dj_set_typing"
+    fn dj_show_hardware() = "dj_show_hardware"
     fn dj_show_studio() = "dj_show_studio"
     fn dj_key_layout() -> i32 = "dj_key_layout"
     fn dj_next_input(mut dst: [u8]) -> u64 = "dj_next_input"

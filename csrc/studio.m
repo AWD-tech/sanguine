@@ -1,5 +1,6 @@
 #import <AppKit/AppKit.h>
 #import <CoreAudio/CoreAudio.h>
+#import <AVFoundation/AVFoundation.h>
 #import "studio.h"
 
 extern void dj_wave_color(int index,int rgb);
@@ -137,8 +138,25 @@ void dj_init_skin(void) {
     updateWaves();
 }
 
-static NSArray *outputs(void) {
-    NSMutableArray *result=[NSMutableArray arrayWithObject:@[@"System default",@0]];
+static int channelsOn(AudioDeviceID device,BOOL input) {
+    if (!device && !input) {
+        AudioObjectPropertyAddress def={kAudioHardwarePropertyDefaultOutputDevice,kAudioObjectPropertyScopeGlobal,kAudioObjectPropertyElementMain};
+        UInt32 len=sizeof device;
+        AudioObjectGetPropertyData(kAudioObjectSystemObject,&def,0,NULL,&len,&device);
+    }
+    if (!device) return 0;
+    AudioObjectPropertyAddress a={kAudioDevicePropertyStreamConfiguration,input?kAudioDevicePropertyScopeInput:kAudioDevicePropertyScopeOutput,kAudioObjectPropertyElementMain};
+    UInt32 sz=0;
+    if (AudioObjectGetPropertyDataSize(device,&a,0,NULL,&sz) || !sz) return 0;
+    NSMutableData *storage=[NSMutableData dataWithLength:sz];
+    AudioBufferList *list=storage.mutableBytes;
+    if(AudioObjectGetPropertyData(device,&a,0,NULL,&sz,list)) return 0;
+    int n=0;
+    for(UInt32 i=0;i<list->mNumberBuffers;i++) n+=list->mBuffers[i].mNumberChannels;
+    return n;
+}
+static NSArray *interfaces(BOOL input) {
+    NSMutableArray *result=[NSMutableArray arrayWithObject:@[input?@"Choose an input":@"System default",@0]];
     AudioObjectPropertyAddress a={kAudioHardwarePropertyDevices,kAudioObjectPropertyScopeGlobal,kAudioObjectPropertyElementMain};
     UInt32 size=0;
     if (AudioObjectGetPropertyDataSize(kAudioObjectSystemObject,&a,0,NULL,&size) || !size) return result;
@@ -146,9 +164,8 @@ static NSArray *outputs(void) {
     if (AudioObjectGetPropertyData(kAudioObjectSystemObject,&a,0,NULL,&size,data.mutableBytes)) return result;
     const AudioDeviceID *ids=data.bytes;
     for(UInt32 i=0;i<size/sizeof *ids;i++) {
-        AudioObjectPropertyAddress streams={kAudioDevicePropertyStreams,kAudioDevicePropertyScopeOutput,kAudioObjectPropertyElementMain};
         UInt32 bytes=0;
-        if (AudioObjectGetPropertyDataSize(ids[i],&streams,0,NULL,&bytes) || !bytes) continue;
+        if(channelsOn(ids[i],input)<(input?2:1)) continue;
         AudioObjectPropertyAddress name={kAudioObjectPropertyName,kAudioObjectPropertyScopeGlobal,kAudioObjectPropertyElementMain};
         CFStringRef label=NULL;
         bytes=sizeof label;
@@ -156,6 +173,17 @@ static NSArray *outputs(void) {
             [result addObject:@[CFBridgingRelease(label),@(ids[i])]];
     }
     return result;
+}
+
+static NSArray *outputs(void) {return interfaces(NO);}
+static void populateDevices(NSPopUpButton *menu,NSArray *devices,uint32_t active) {
+    [menu removeAllItems];
+    NSInteger choice=0;
+    for(NSArray *entry in devices) {
+        [menu.menu addItemWithTitle:entry[0] action:NULL keyEquivalent:@""];
+        if([entry[1] unsignedIntValue]==active) choice=menu.numberOfItems-1;
+    }
+    [menu selectItemAtIndex:choice];
 }
 
 @interface StudioView : NSView
@@ -187,10 +215,18 @@ static void message(NSString *text) {
     NSPopUpButton *input,*target,*output,*themes,*layout;
     NSSlider *curve;
     NSArray *inputs,*devices;
-    uint32_t chosen;
+    NSButton *applyPreset,*undoPreset,*cueChecks[4],*reverseInput[4];
+    NSPopUpButton *profile,*channel,*lamps,*routeMode,*masterPair,*cuePair,*vinylInput,*vinylPair[4],*carrier[4];
+    NSArray *destinations,*recorders;
+    NSSlider *cueSliders[2];
+    NSTextField *profileInfo,*cueText[2],*vinylInfo,*signal[4],*deckTitles[4],*deckData[4];
+    NSWindow *displayWindow;
+    NSProgressIndicator *deckBars[4];
+    uint32_t lastSeq[4],same[4];
 }
 - (void)refresh;
 - (void)show;
+- (void)showRouting;
 @end
 static Studio *studio;
 void dj_refresh_controls(void) { [studio refresh]; }
@@ -199,7 +235,15 @@ void dj_show_studio(void) {
     [studio show];
 }
 
+void dj_show_hardware(void) {
+    dj_show_studio();
+    [studio showRouting];
+}
 @implementation Studio
+- (void)showRouting {
+    tabs.selectedSegment=2;
+    [self changePage:tabs];
+}
 - (NSButton *)button:(NSString *)title in:(NSView *)view x:(int)x y:(int)y w:(int)w action:(SEL)action {
     NSButton *button=[NSButton buttonWithTitle:title target:self action:action];
     button.frame=NSMakeRect(x,y,w,32);
@@ -223,13 +267,13 @@ void dj_show_studio(void) {
         panel.delegate=self;
         panel.contentView=[[StudioView alloc] initWithFrame:frame];
         [panel center];
-        tabs=[NSSegmentedControl segmentedControlWithLabels:@[@"Skins",@"Hardware",@"Keys"]
+        tabs=[NSSegmentedControl segmentedControlWithLabels:@[@"Skins",@"Hardware",@"Cue",@"Vinyl",@"Keys"]
             trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(changePage:)];
-        tabs.frame=NSMakeRect(160,14,420,30);
+        tabs.frame=NSMakeRect(84,14,572,30);
         tabs.selectedSegment=0;
         [panel.contentView addSubview:tabs];
         NSMutableArray *views=[NSMutableArray new];
-        for(int i=0;i<3;i++){
+        for(int i=0;i<tabs.segmentCount;i++){
             StudioView *view=[[StudioView alloc] initWithFrame:NSMakeRect(0,52,740,518)];
             [views addObject:view];
             [panel.contentView addSubview:view];
@@ -237,7 +281,10 @@ void dj_show_studio(void) {
         pages=views;
         [self buildSkins:pages[0]];
         [self buildHardware:pages[1]];
-        [self buildKeys:pages[2]];
+        [self buildCue:pages[2]];
+        [self buildVinyl:pages[3]];
+        [self buildKeys:pages[4]];
+        [NSTimer scheduledTimerWithTimeInterval:.1 repeats:YES block:^(NSTimer *t){[self updateMonitors];}];
         [self changePage:tabs];
     }
     [self refresh];
@@ -246,7 +293,7 @@ void dj_show_studio(void) {
 }
 - (void)windowWillClose:(NSNotification *)note { dj_learn(-1); [NSApp.mainWindow makeKeyWindow]; }
 - (void)changePage:(id)sender {
-    for(int i=0;i<3;i++) pages[i].hidden=i!=tabs.selectedSegment;
+    for(int i=0;i<pages.count;i++) pages[i].hidden=i!=tabs.selectedSegment;
     if (tabs.selectedSegment!=1) dj_learn(-1);
     [self refresh];
 }
@@ -326,36 +373,7 @@ void dj_show_studio(void) {
         if (response==NSModalResponseOK && ![skinData() writeToURL:box.URL atomically:YES]) message(@"Couldn’t export this skin.");
     }];
 }
-- (void)buildHardware:(NSView *)v {
-    label(v,@"Controller",26,12,200,20);
-    [self button:@"Booth setup…" in:v x:267 y:5 w:140 action:@selector(booth:)];
-    [self button:@"Audio MIDI Setup…" in:v x:411 y:5 w:187 action:@selector(setup:)];
-    [self button:@"Refresh" in:v x:603 y:5 w:110 action:@selector(rescan:)];
-    label(v,@"Connect by USB or pair Bluetooth MIDI in Audio MIDI Setup. Switch the controller to MIDI mode.",26,52,685,13);
-    label(v,@"MIDI input",26,101,140,13);
-    input=[self menu:v x:179 y:94 w:534 action:@selector(connect:)];
-    label(v,@"Select each player or mixer to connect it. Marked inputs stay live while you map another.",183,128,535,11);
-    label(v,@"Map a control",26,160,400,17);
-    label(v,@"Choose an action, click Learn, then move a knob or press a button. Mappings save per device.",26,190,688,13);
-    label(v,@"Action",26,234,140,13);
-    target=[self menu:v x:179 y:227 w:534 action:@selector(pick:)];
-    [target addItemsWithTitles:dj_target_names()];
-    label(v,@"Assignment",26,278,140,13);
-    mapping=label(v,@"",184,278,305,13);
-    learnButton=[self button:@"Learn" in:v x:493 y:268 w:109 action:@selector(learn:)];
-    forgetButton=[self button:@"Forget" in:v x:605 y:268 w:107 action:@selector(forget:)];
-    label(v,@"MIDI notes, CC and pitch bend at 7-bit resolution. No proprietary HID or timecode support.",26,318,689,12);
-    label(v,@"Master output",26,365,400,17);
-    label(v,@"Audio device",26,408,140,13);
-    output=[self menu:v x:179 y:401 w:534 action:@selector(route:)];
-    status=label(v,@"Plug in your audio interface, then click Refresh. Switching outputs briefly interrupts playback.",26,458,691,12);
-}
-- (void)booth:(id)sender {
-    NSAlert *a=[NSAlert new];
-    a.messageText=@"Connecting a pair of players and a mixer";
-    a.informativeText=@"1. Connect each unit to your Mac via USB. Install its macOS audio driver if required.\n\n2. On a CDJ-3000, choose SOURCE → CONTROL MODE (CDJ). On a CDJ-3000X, choose SOURCE → SOFTWARE CONTROL (CDJ). Assign different MIDI channels if the players share one input. On a DJM-A9, turn MIDI ON.\n\n3. Click Refresh. Select each MIDI input in turn. Choose a Deck 1 or Deck 2 action, click Learn and use that control. Repeat for the mixer. Select Disconnect all to stop all inputs.\n\n4. Select your mixer as Master output and route its first stereo USB pair to the speakers. Start with the mixer level down. Check the routing before your set.\n\nThis is manual MIDI mapping with one stereo master. Deck screens, timecode, independent cue outputs and HID are unsupported.";
-    [a beginSheetModalForWindow:panel completionHandler:nil];
-}
+#include "booth_panel.h"
 - (void)setup:(id)sender {
     NSWorkspace *ws=NSWorkspace.sharedWorkspace;
     NSURL *url=[ws URLForApplicationWithBundleIdentifier:@"com.apple.audio.AudioMIDISetup"];
@@ -373,32 +391,38 @@ void dj_show_studio(void) {
         if ([item[2] isEqual:dj_midi_id()]) selected=(int)input.numberOfItems-1;
     }
     [input selectItemAtIndex:selected];
+    destinations=dj_led_destinations();
+    populateDevices(lamps,destinations,dj_led_destination());
     devices=outputs();
-    [output removeAllItems];
-    selected=0;
-    for (NSArray *item in devices) {
-        [output.menu addItemWithTitle:item[0] action:NULL keyEquivalent:@""];
-        if ([item[1] unsignedIntValue]==chosen) selected=(int)output.numberOfItems-1;
+    populateDevices(output,devices,dj_output_device());
+    [routeMode selectItemAtIndex:dj_cue_mode()];
+    [self changeRoute:nil];
+    if(dj_cue_master_pair()<masterPair.numberOfItems) [masterPair selectItemAtIndex:dj_cue_master_pair()];
+    if(dj_cue_headphone_pair()<cuePair.numberOfItems) [cuePair selectItemAtIndex:dj_cue_headphone_pair()];
+    status.stringValue=!dj_output_running() || [devices[output.indexOfSelectedItem][1] unsignedIntValue]!=dj_output_device()?@"Output disconnected. Choose another device and apply routing.":
+        dj_cue_mode()==0?@"Stereo master active. Select a splitter or separate pairs to hear the cue bus.":
+        dj_cue_mode()==1?@"DJ splitter active. Left carries the master and right carries headphones.":@"Independent stereo master and headphone outputs active.";
+    recorders=interfaces(YES);
+    populateDevices(vinylInput,recorders,dj_dvs_device());
+    [self vinylSource:nil];
+    for(int d=0;d<4;d++) {
+        if(dj_dvs_source(d)+1<vinylPair[d].numberOfItems) [vinylPair[d] selectItemAtIndex:dj_dvs_source(d)+1];
+        int frequency=abs(dj_dvs_hz(d));
+        [carrier[d] selectItemAtIndex:frequency==1200?1:frequency==2000?2:0];
+        reverseInput[d].state=dj_dvs_hz(d)<0;
     }
-    [output selectItemAtIndex:selected];
+    [self updateMonitors];
     [self refreshMapping];
 }
 - (void)refreshMapping {
     mapping.stringValue=dj_mapping((int)target.indexOfSelectedItem);
     learnButton.title=dj_learning()<0?@"Learn":@"Cancel";
-    learnButton.enabled=dj_midi_id()!=nil;
+    learnButton.enabled=applyPreset.enabled=undoPreset.enabled=lamps.enabled=dj_midi_id()!=nil;
     forgetButton.enabled=learnButton.enabled && dj_learning()<0 && ![mapping.stringValue isEqual:@"Unassigned"];
 }
 - (void)connect:(NSPopUpButton *)p {
     NSInteger i=p.indexOfSelectedItem;
     if (!dj_connect(i>0?inputs[i-1]:nil)) message(@"Couldn’t open the MIDI input. Reconnect it and refresh.");
-    [self refresh];
-}
-- (void)route:(NSPopUpButton *)p {
-    uint32_t device=[devices[p.indexOfSelectedItem][1] unsignedIntValue];
-    int result=dj_set_output(device);
-    if(result==1) chosen=device;
-    status.stringValue=result==1?@"Master output connected.":result<0?@"Stop recording before changing outputs.":@"Couldn’t open that output. Check the audio device and try again.";
     [self refresh];
 }
 - (void)pick:(id)sender { dj_learn(-1); [self refreshMapping]; }

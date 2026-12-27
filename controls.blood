@@ -65,9 +65,9 @@ priv fn library_input(mut s: AppState, op: str, val: i32) needs { DjNative } {
         return
     }
     if op == "locate" {
-        let deck = if s.locate_deck < 0 { DjNative.dj_last_deck() } else { 1 - s.locate_deck }
+        let deck = if s.locate_deck < 0 { DjNative.dj_last_deck() } else { if s.locate_deck % 2 == 0 { s.locate_deck + 1 } else { s.locate_deck - 1 } }
         s.locate_deck = deck
-        let path = if deck == 0 { s.deck_a.path } else { s.deck_b.path }
+        let path = s.decks[deck.to_u64()].path
         for i in 0..s.tracks.len() {
             if s.tracks[i].path == path {
                 s.active_tab = BrowseTab.All
@@ -118,7 +118,7 @@ priv fn library_input(mut s: AppState, op: str, val: i32) needs { DjNative } {
                 try {
                     let p = std.ffi.CStr.from_str(t.path)?
                     let title = std.ffi.CStr.from_str(t.title)?
-                    DjNative.dj_assign_local(val, p, title)
+                    DjNative.dj_assign_local(s.bank * 8 + val, p, title)
                 } catch { std.Malformed { .. } => () }
             }
             s.status_banner = "Loading ${t.title} on pad ${val + 1}"
@@ -157,6 +157,7 @@ priv fn library_input(mut s: AppState, op: str, val: i32) needs { DjNative } {
 pub fn process_input(mut s: AppState, op: str, d: i32, val: i32, mut cmds: ui.Cmds<Msg>) needs { DjNative, ui.desktop.Host } {
     let unit = val.to_f32() / 127.0
     if op == "both" { handle_msg(mut s, Msg.PlayBoth, mut cmds) }
+    else if op == "bank" { handle_msg(mut s, Msg.SelectBank { bank: val }, mut cmds) }
     else if op == "stem" { handle_msg(mut s, Msg.Stem { deck: d, action: val }, mut cmds) }
     else if op == "decks" {
         s.library_large = false
@@ -215,7 +216,7 @@ pub fn process_input(mut s: AppState, op: str, d: i32, val: i32, mut cmds: ui.Cm
     }
     else if op == "bpm" {
         if s.edit_grid_a || s.edit_grid_b {
-            handle_msg(mut s, Msg.ScaleBpm { deck: if s.edit_grid_a { 0 } else { 1 }, factor: if val > 0 { 2.0 } else { 0.5 } }, mut cmds)
+            handle_msg(mut s, Msg.ScaleBpm { deck: if s.edit_grid_a { s.deck_base } else { s.deck_base + 1 }, factor: if val > 0 { 2.0 } else { 0.5 } }, mut cmds)
         } else { s.status_banner = "Press Option + Space to choose a beat grid" }
     }
     else if op == "exit" { DjNative.dj_confirm_exit() }
@@ -224,7 +225,7 @@ pub fn process_input(mut s: AppState, op: str, d: i32, val: i32, mut cmds: ui.Cm
     else if op == "faderFX" { handle_msg(mut s, Msg.SetSbMasterVol { val: unit * 1.2 }, mut cmds) }
     else if op == "faderGain" { handle_msg(mut s, Msg.SetGain { deck: d, val: unit * unit }, mut cmds) }
     else if op == "faderPitch" {
-        let range = if d == 0 { s.deck_a.pitch_range } else { s.deck_b.pitch_range }
+        let range = s.decks[d.to_u64()].pitch_range
         handle_msg(mut s, Msg.SetPitch { deck: d, val: (unit * 2.0 - 1.0) * range }, mut cmds)
     }
     else if op == "faderJog" || op == "faderDial" {

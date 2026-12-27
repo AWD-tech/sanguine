@@ -1,32 +1,68 @@
 // Engine-only performance commands. The render thread never touches AppKit or MIDI.
 static AudioDeviceID selected_output;
 
-int dj_set_output(uint32_t device) {
+uint32_t dj_output_device(void) { return selected_output; }
+int dj_output_running(void) {
+    UInt32 started=0,size=sizeof started;
+    return G.audio_running && G.output_unit && AudioUnitGetProperty(G.output_unit,
+        kAudioOutputUnitProperty_IsRunning,kAudioUnitScope_Global,0,&started,&size)==noErr && started;
+}
+static void close_master(void) {
+    if (!G.output_unit) return;
+    AudioOutputUnitStop(G.output_unit);
+    AudioUnitUninitialize(G.output_unit);
+    AudioComponentInstanceDispose(G.output_unit);
+    G.output_unit=NULL;
+    G.audio_running=false;
+}
+
+int dj_route_output(uint32_t device,int mode,int master,int phones) {
     if (dj_is_recording()) return -1;
-    if (G.audio_running && selected_output == device) return 1;
-    if (G.output_unit) {
-        AudioOutputUnitStop(G.output_unit);
-        AudioUnitUninitialize(G.output_unit);
-        AudioComponentInstanceDispose(G.output_unit);
-        G.output_unit = NULL;
-        G.audio_running = false;
+    if (mode<0 || mode>BoothPairs || (mode==BoothPairs && (!device || master==phones ||
+         (unsigned)master>=BoothMaxChannels/2 || (unsigned)phones>=BoothMaxChannels/2))) return 0;
+    // A splitter must stay pinned to the selected interface. Following the
+    // system default across a disconnect could expose the cue on speakers.
+    if (mode==BoothSplit && !device) {
+        AudioObjectPropertyAddress def={kAudioHardwarePropertyDefaultOutputDevice,kAudioObjectPropertyScopeGlobal,kAudioObjectPropertyElementMain};
+        UInt32 size=sizeof device;
+        if (AudioObjectGetPropertyData(kAudioObjectSystemObject,&def,0,NULL,&size,&device) || !device) return 0;
     }
+    if (device) {
+        UInt32 alive=0,sz=sizeof alive;
+        AudioObjectPropertyAddress addr={kAudioDevicePropertyDeviceIsAlive,kAudioObjectPropertyScopeGlobal,kAudioObjectPropertyElementMain};
+        if (AudioObjectGetPropertyData(device,&addr,0,NULL,&sz,&alive) || !alive) return 0;
+    }
+    if (mode!=BoothPairs) {master=0;phones=1;}
+    if (dj_output_running() && selected_output==device && booth.mode==mode &&
+        booth.masterPair==master && booth.cuePair==phones) return 1;
+    int previous=booth.mode,oldMaster=booth.masterPair,oldPhones=booth.cuePair;
+    close_master();
+    memset(booth.delay,0,sizeof booth.delay);
+    memset(booth.gate,0,sizeof booth.gate);
+    booth.gain=0;
+    booth.mode=mode;booth.masterPair=master;booth.cuePair=phones;
     start_coreaudio(device);
-    if (G.audio_running) { selected_output = device; return 1; }
-    if (G.output_unit) AudioComponentInstanceDispose(G.output_unit);
-    G.output_unit = NULL;
+    if (G.audio_running) { selected_output=device; return 1; }
+    close_master();
+    booth.mode=previous;booth.masterPair=oldMaster;booth.cuePair=oldPhones;
     start_coreaudio(selected_output);
+    if (!G.audio_running) close_master();
     return 0;
 }
 
+int dj_set_output(uint32_t device) {
+    return dj_route_output(device,booth.mode,booth.masterPair,booth.cuePair);
+}
+
 int dj_play_both(void) {
+    int base=dj_deck_base();
     pthread_mutex_lock(&G.audio_mu);
-    if (!G.decks[0].active || !G.decks[1].active) {
+    if (!G.decks[base].active || !G.decks[base+1].active) {
         pthread_mutex_unlock(&G.audio_mu);
         return 0;
     }
-    bool start = !(G.decks[0].playing && G.decks[1].playing);
-    for (int i = 0; i < 2; ++i) {
+    bool start = !(G.decks[base].playing && G.decks[base+1].playing);
+    for (int i = base; i < base+2; ++i) {
         Deck *d = &G.decks[i];
         d->scrub_active = false;
         if (start && d->fx.reverse && d->pos <= 1) d->pos = d->active->frames - 5;
@@ -57,8 +93,8 @@ int dj_replace_deck(int di, int mode, int locked) {
     int result = 0;
     AudioTrackBuf *old = NULL, *expired = NULL;
     if (mode == 2) di = undo_load.deck;
-    if (di < 0 || di > 1) goto done;
-    Deck *d = &G.decks[di], *src = &G.decks[1-di];
+    if (di < 0 || di >= DJ_DECKS) goto done;
+    Deck *d = &G.decks[di], *src = &G.decks[di^1];
     if (locked && d->playing) { result = -1; goto done; }
     AudioTrackBuf *next = NULL;
     if (mode == 1) {
@@ -80,6 +116,7 @@ int dj_replace_deck(int di, int mode, int locked) {
         d->pitch = next ? src->pitch : 0;
         for (int i=0; i<DJ_MAX_CUES; i++) d->hot_cues[i] = next ? src->hot_cues[i] : -1;
     }
+    release_followers(di);
     ++G.deck_request[di];
     d->playing = mode == 1 && src->playing;
     d->scrub_vel = d->playing ? src->scrub_vel : 0;
@@ -122,7 +159,7 @@ int dj_last_deck(void) {
 }
 
 void dj_assign_local(int pad, const char *path, const char *title) {
-    if (pad >= 0 && pad < 8 && path && path[0] == '/') launch_pad_download(pad,title,path);
+    if (pad >= 0 && pad < DJ_MAX_PADS && path && path[0] == '/') launch_pad_download(pad,title,path);
 }
 
 static void finish_slip(Deck *d) {
@@ -132,7 +169,7 @@ static void finish_slip(Deck *d) {
 
 // Returns the selected loop slot or zero for a missing track.
 int dj_perform(int di, const char *action, int arg, int down) {
-    if (di < 0 || di > 1) return 0;
+    if (di < 0 || di >= DJ_DECKS) return 0;
     pthread_mutex_lock(&G.audio_mu);
     Deck *d = &G.decks[di];
     Performance *f = &d->fx;

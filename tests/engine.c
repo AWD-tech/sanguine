@@ -229,10 +229,74 @@ static void performance(void) {
     undo_load.deck=-1;
 }
 
+static void four_decks(void) {
+    G.master_cur=G.master_vol=G.master_lim_gain=1.f;
+    for(int i=0;i<4;i++) {
+        Deck *d=&G.decks[i];
+        d->gain_cur=d->gain=d->eq_low=d->eq_mid=d->eq_high=1;
+        iso3_init(&d->iso);
+        AudioTrackBuf *t=calloc(1,sizeof *t);
+        atomic_init(&t->refcount,1);
+        t->frames=96000;
+        t->pcm=calloc(2*t->frames,sizeof(float));
+        t->bpm=120;
+        for(int j=0;j<t->frames;j++)
+            t->pcm[2*j]=t->pcm[2*j+1]=.05*sin(2*PI_D*(i+1)*250*j/DJ_SAMPLE_RATE);
+        LoadJob job={.deck_idx=i,.request=G.deck_request[i]};
+        CHECK(publish_track(&job,t,false));
+    }
+    dj_set_deck_base(0);
+    CHECK(dj_play_both()==1);
+    dj_deck_sync(2);
+    CHECK(G.decks[2].synced && G.decks[2].sync_source==0);
+    dj_deck_set_pitch(0,.1f);
+    CHECK(fabsf(G.decks[2].pitch-.1f)<1e-5);
+    dj_deck_set_pitch(0,0);
+    dj_set_deck_base(2);
+    CHECK(dj_play_both()==1);
+    dj_set_deck_base(1);
+    CHECK(dj_deck_base()==2);
+    float buffer[1024];
+    AudioBufferList out={.mNumberBuffers=1,.mBuffers={{.mNumberChannels=2,.mDataByteSize=sizeof buffer,.mData=buffer}}};
+    double real[4]={0},imag[4]={0};
+    for (int i=0;i<48;i++) {
+        CHECK(!audio_render_cb(NULL,NULL,NULL,0,512,&out));
+        if(i<12) continue;
+        for(int j=0;j<512;j++) {
+            CHECK(isfinite(buffer[j*2]) && fabsf(buffer[j*2])<=1);
+            for(int k=0;k<4;k++) {
+                double phase=2*PI_D*(k+1)*250*(i*512+j)/DJ_SAMPLE_RATE;
+                real[k]+=buffer[2*j]*cos(phase);
+                imag[k]+=buffer[2*j]*sin(phase);
+            }
+        }
+    }
+    for(int k=0;k<4;k++) CHECK(hypot(real[k],imag[k])>80);
+    CHECK(dj_play_both()==2 && dj_deck_is_playing(0) && !dj_deck_is_playing(3));
+    dj_set_deck_base(0);
+    CHECK(dj_play_both()==2);
+    for (int i=0;i<4;i++) CHECK(dj_replace_deck(i,0,1)==1);
+    track_buf_release(undo_load.track);
+    undo_load.track=NULL;
+    undo_load.deck=-1;
+    dj_sb_set_poly(1);
+    for(int i=0;i<32;i++) {
+        SoundPad *pad=&G.pads[i];
+        pad->pcm=calloc(512,sizeof(float));pad->frames=256;
+        CHECK(dj_sb_trigger(i)==1 && dj_sb_trigger(i)==2);
+    }
+    CHECK(dj_sb_total_voices()==64);
+    dj_sb_stop_all();
+    render_block();
+    for(int i=0;i<32;i++) {free(G.pads[i].pcm);G.pads[i].pcm=NULL;}
+    CHECK(!dj_sb_total_voices());
+}
+
 int main(void) {
     pthread_mutex_init(&G.audio_mu, NULL);
     pthread_mutex_init(&G.data_mu, NULL);
     pthread_mutex_init(&G.ui_mu, NULL);
+    four_decks();
     recording();
     folders();
     performance();

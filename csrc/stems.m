@@ -181,3 +181,101 @@ int dj_separate_pcm(const float *pcm, uint64_t frames, float **parts, StemProgre
         return STEM_UNSUPPORTED;
     }
 }
+
+// Only completed, local tracks reach this cache. The model revision is part of
+// the path. A renamed file hits the cache, while replaced content misses it.
+static NSString *stemCachePath(const float *pcm,uint64_t frames) {
+    NSString *home=@(getenv("HOME"));
+    NSString *dir=[home stringByAppendingPathComponent:@"Library/Caches/Sanguine/Stems-f87aea86"];
+    unsigned char hash[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(pcm,(CC_LONG)(frames*2*sizeof(float)),hash);
+    NSMutableString *hex=[NSMutableString string];
+    for(int i=0;i<sizeof hash;i++) [hex appendFormat:@"%02x",hash[i]];
+    return [dir stringByAppendingPathComponent:[hex stringByAppendingPathExtension:@"stems"]];
+}
+
+int dj_stem_cache_exists(const float *pcm,uint64_t frames) {
+    @autoreleasepool {
+        if (!frames || frames>48000*60*8) return 0;
+        NSString *cache=[@(getenv("HOME")) stringByAppendingPathComponent:@"Library/Caches/Sanguine/Stems-f87aea86"];
+        NSFileManager *fm=NSFileManager.defaultManager;
+        return [fm fileExistsAtPath:cache] && [fm fileExistsAtPath:stemCachePath(pcm,frames)];
+    }
+}
+
+int dj_stem_cache_load(const float *pcm,uint64_t frames,float **parts) {
+    @autoreleasepool {
+        if (!frames || frames>48000*60*8) return 0;
+        NSFileManager *fm=NSFileManager.defaultManager;
+        NSString *file=stemCachePath(pcm,frames);
+        size_t bytes=frames*2*sizeof(float);
+        const size_t size=3*bytes+CC_SHA256_DIGEST_LENGTH;
+        if ([fm attributesOfItemAtPath:file error:nil].fileSize!=size) return 0;
+        NSData *data=[NSData dataWithContentsOfFile:file options:NSDataReadingMappedIfSafe error:nil];
+        if (data.length!=size) return 0;
+        unsigned char hash[CC_SHA256_DIGEST_LENGTH];
+        const uint8_t *src=data.bytes;
+        CC_SHA256(src,(CC_LONG)(3*bytes),hash);
+        if (memcmp(hash,src+3*bytes,sizeof hash)!=0) return 0;
+        for(int i=0;i<3;i++) {
+            const float *samples=(const float *)(src+i*bytes);
+            for(uint64_t k=0;k<frames*2;k++) if(!isfinite(samples[k]) || fabsf(samples[k])>16) return 0;
+        }
+        for(int i=0;i<3;i++) memcpy(parts[i],src+i*bytes,bytes);
+        [fm setAttributes:@{NSFileModificationDate:[NSDate date]} ofItemAtPath:file error:nil];
+        return 1;
+    }
+}
+
+static BOOL makeRoom(NSString *dir,uint64_t bytes) {
+    NSFileManager *fm=NSFileManager.defaultManager;
+    const uint64_t limit=2ULL*1024*1024*1024, reserve=1024ULL*1024*1024;
+    NSDictionary *volume=[fm attributesOfFileSystemForPath:dir error:nil];
+    uint64_t available=[volume[NSFileSystemFreeSize] unsignedLongLongValue];
+    if (available<reserve+bytes) return NO;
+    uint64_t total=0;
+    NSMutableArray *entries=[NSMutableArray array];
+    for(NSString *name in [fm contentsOfDirectoryAtPath:dir error:nil]) {
+        if(![name.pathExtension isEqual:@"stems"] || name.length!=70) continue;
+        NSString *path=[dir stringByAppendingPathComponent:name];
+        NSDictionary *attr=[fm attributesOfItemAtPath:path error:nil];
+        if (![attr.fileType isEqual:NSFileTypeRegular]) continue;
+        [entries addObject:@[path,attr.fileModificationDate,@(attr.fileSize)]];
+        total+=attr.fileSize;
+    }
+    [entries sortUsingComparator:^NSComparisonResult(NSArray *a,NSArray *b){return [a[1] compare:b[1]];}];
+    for(NSArray *entry in entries) {
+        if(total+bytes<=limit) break;
+        if([fm removeItemAtPath:entry[0] error:nil]) total-=[entry[2] unsignedLongLongValue];
+    }
+    return total+bytes<=limit;
+}
+
+int dj_stem_cache_save(const float *pcm,uint64_t frames,float **parts) {
+    @autoreleasepool {
+        if (!frames || frames>48000*60*8) return 0;
+        NSFileManager *fm=NSFileManager.defaultManager;
+        NSString *file=stemCachePath(pcm,frames);
+        NSString *dir=file.stringByDeletingLastPathComponent;
+        size_t bytes=frames*2*sizeof(float);
+        if (![fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil] ||
+            !makeRoom(dir,3*bytes+CC_SHA256_DIGEST_LENGTH)) return 0;
+        NSString *tmp=[dir stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+        FILE *fp=fopen(tmp.fileSystemRepresentation,"wbx");
+        if (!fp) return 0;
+        CC_SHA256_CTX ctx;
+        CC_SHA256_Init(&ctx);
+        BOOL ok=YES;
+        for(int i=0;i<3;i++) {
+            CC_SHA256_Update(&ctx,parts[i],(CC_LONG)bytes);
+            if (fwrite(parts[i],1,bytes,fp)!=bytes) {ok=NO; break;}
+        }
+        unsigned char hash[CC_SHA256_DIGEST_LENGTH];
+        CC_SHA256_Final(hash,&ctx);
+        if (ok) ok=fwrite(hash,1,sizeof hash,fp)==sizeof hash;
+        if (fclose(fp)) ok=NO;
+        if (ok) ok=rename(tmp.fileSystemRepresentation,file.fileSystemRepresentation)==0;
+        if (!ok) [fm removeItemAtPath:tmp error:nil];
+        return ok;
+    }
+}

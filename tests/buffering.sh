@@ -16,8 +16,8 @@ while [ ! -f "$HOME/finish" ]; do sleep 0.05; done
 tail -c +175001 "$HOME/test.m4a" >> "$file"
 SCRIPT
 chmod +x "$work/helper"
-clang -O2 -std=c11 -fobjc-arc -Wno-deprecated-declarations tests/buffering.c csrc/stems.m csrc/mac_app.m csrc/youtube.m \
-    -framework CoreML -framework Accelerate -framework AppKit -framework AudioToolbox -framework CoreAudio -framework CoreServices \
+clang -O2 -std=c11 -fobjc-arc -Wno-deprecated-declarations tests/buffering.c csrc/stems.m csrc/mac_app.m csrc/library.m csrc/catalog.m csrc/youtube.m \
+    -framework AVFoundation -framework CoreML -framework Accelerate -framework AppKit -framework AudioToolbox -framework CoreAudio -framework CoreServices \
     -framework CoreFoundation -lsqlite3 -o "$work/test"
 cd "$work"
 ./test

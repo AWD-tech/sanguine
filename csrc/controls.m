@@ -3,6 +3,11 @@
 #import <CoreAudio/CoreAudio.h>
 #import <stdatomic.h>
 #import "studio.h"
+#import "fx_api.h"
+extern void dj_deck_nudge(int,float),dj_deck_scrub_begin(int),dj_deck_scrub_move(int,float),dj_deck_scrub_end(int);
+extern void dj_deck_seek_norm(int,float),dj_deck_toggle_snap(int),dj_deck_set_pitch(int,float),dj_deck_beatjump(int,int);
+extern int dj_deck_is_snap(int),dj_deck_loop_active(int),dj_stem_status(int),dj_stem_mask(int);
+extern float dj_deck_hot_cue_norm(int,int);
 
 extern int dj_perform(int, const char *, int, int);
 extern int dj_set_output(uint32_t);
@@ -20,7 +25,8 @@ static NSMutableArray<NSArray *> *sequence;
 static BOOL recordingSequence;
 static double sequenceStart;
 static NSUInteger sequenceGeneration;
-static BOOL replayCensor[2];
+static BOOL replayCensor[4];
+static double touchTime[4];
 
 NSString *dj_store_file(NSString *name) {
     NSString *folder = [@(getenv("HOME")) stringByAppendingPathComponent:@"Library/Application Support/Sanguine"];
@@ -55,7 +61,7 @@ void dj_set_layout(int mode) {
 static void sendControl(NSArray *binding, BOOL down, int velocity);
 static void flip(BOOL replay) {
     ++sequenceGeneration;
-    for (int i=0;i<2;i++) if (replayCensor[i]) {
+    for (int i=0;i<4;i++) if (replayCensor[i]) {
         dj_perform(i,"censor",0,0);
         replayCensor[i]=NO;
     }
@@ -75,7 +81,7 @@ static void flip(BOOL replay) {
             if ([item[1][0] isEqual:@"censor"]) replayCensor[[item[1][1] intValue]]=down;
             sendControl(item[1],down,127);
             if (item==sequence.lastObject) {
-                for (int i=0;i<2;i++) if (replayCensor[i]) {
+                for (int i=0;i<4;i++) if (replayCensor[i]) {
                     dj_perform(i,"censor",0,0);
                     replayCensor[i]=NO;
                 }
@@ -99,8 +105,42 @@ static void sendControl(NSArray *binding, BOOL down, int velocity) {
     }
     if ([op isEqual:@"eq"]) { dj_deck_set_eq(d,v,velocity/63.5f); return; }
     if ([op isEqual:@"filter"]) { dj_deck_set_filter(d,velocity/63.5f-1); return; }
+    if ([op isEqual:@"platter"]) {
+        if (!down && !touchTime[d]) return;
+        if (down) {touchTime[d]=NSProcessInfo.processInfo.systemUptime;dj_deck_scrub_begin(d);}
+        else {touchTime[d]=0;dj_deck_scrub_end(d);}
+        return;
+    }
+    if ([op isEqual:@"faderPlatter"]) {
+        if (!touchTime[d]) return;
+        double now=NSProcessInfo.processInfo.systemUptime;
+        dj_deck_scrub_move(d,fmin(.05,now-touchTime[d])*(velocity-64)/16.);
+        touchTime[d]=now;
+        return;
+    }
+    if ([op isEqual:@"faderRim"]) { if(!touchTime[d]) dj_deck_nudge(d,(velocity-64)/256.f);return; }
+    if ([op isEqual:@"faderNeedle"]) { if(velocity) dj_deck_seek_norm(d,(velocity-1)/126.f);return; }
+    if ([op isEqual:@"faderBrowse"]) {
+        int steps=velocity>63?velocity-128:velocity;
+        for(int i=0;i<MIN(30,abs(steps));i++) queue(@"row",0,steps<0?-1:1);
+        return;
+    }
+    if ([op isEqual:@"faderPhones"]) {dj_cue_level(velocity*100/127);return;}
+    if ([op isEqual:@"faderBlend"]) {dj_cue_blend(velocity*100/127);return;}
+    if ([op isEqual:@"faderEffect"]) {
+        int limit=v==FX_DIVISION?5:(v==FX_SCOPE || v==FX_TYPE)?4:v==FX_FEEDBACK?90:100;
+        dj_fx_set(d,v,(velocity*limit+63)/127);
+        return;
+    }
     if ([op hasPrefix:@"fader"]) { queue(op,d,velocity);return; }
     if (!down) return;
+    if ([op isEqual:@"monitor"]) {dj_cue_toggle(d);return;}
+    if ([op isEqual:@"jump"]) {dj_deck_beatjump(d,v);return;}
+    if ([op isEqual:@"quantize"]) {dj_deck_toggle_snap(d);return;}
+    if ([op isEqual:@"pitchReset"]) {dj_deck_set_pitch(d,0);return;}
+    if ([op isEqual:@"syncKey"]) {dj_fx_set(d,FX_SYNC,d^1);return;}
+    if ([op isEqual:@"shiftKey"]) {dj_fx_set(d,FX_SEMITONES,v?dj_fx_get(d,FX_SEMITONES)+v:0);return;}
+    if ([op isEqual:@"bypass"]) {dj_fx_set(d,FX_BYPASS,!dj_fx_get(d,FX_BYPASS));return;}
     if ([op isEqual:@"layout"]) {
         dj_set_layout(playKeys?0:1);
         queue(playKeys?@"Play keys · Space / Return play individual decks · ⇧ Space plays both":@"Standard keys · W / S play individual decks · Space plays both",0,0);
@@ -225,6 +265,14 @@ static NSEvent *shortcut(NSEvent *e) {
     if (!binding && (!playKeys || (mods&Command) || [@[@"hot",@"row",@"zoom",@"layout",@"exit"] containsObject:keys[key][0] ?: @""])) binding=keys[key];
     if (!binding) return e;
     if (!e.isARepeat || [@[@"seek",@"row",@"pitch",@"text",@"zoom",@"stepFilter",@"eqUp",@"eqDown",@"cross",@"level"] containsObject:binding[0]]) {
+        // Capture the physical deck on key-down. A bank change while a key is
+        // held must release bend, roll and censor on the original deck.
+        if (held[code]) binding=held[code];
+        else if (dj_deck_base() && [@[@"load",@"double",@"eject",@"play",@"reverse",@"nextCue",@"adjacent",
+                 @"seek",@"bend",@"pitch",@"censor",@"lock",@"tempCue",@"cueIn",@"in",@"out",@"loop",@"reloop",
+                 @"slot",@"hot",@"clear",@"auto",@"roll",@"cue",@"sync",@"unsync",@"size",@"eqUp",@"eqDown",
+                 @"resetEq",@"kill",@"stepFilter",@"resetFilter",@"level",@"unity"] containsObject:binding[0]])
+            binding=@[binding[0],@([binding[1] intValue]+dj_deck_base()),binding[2]];
         held[code]=binding;
         sendControl(binding,YES,127);
     }
@@ -255,7 +303,9 @@ static NSEvent *shortcut(NSEvent *e) {
 static MIDIClientRef client;
 static MIDIPortRef inputPort;
 @interface Controller : NSObject
-@property MIDIEndpointRef source;
+@property MIDIEndpointRef source,destination;
+@property(copy) NSDictionary *backup;
+@property(strong) NSMutableDictionary *lamps;
 @property(copy) NSString *deviceID;
 @property(strong) NSMutableDictionary *mappings;
 @property(strong) NSMutableSet *pressed;
@@ -276,7 +326,7 @@ static void createTargets(void) {
     addTarget(@"Crossfader",@"faderX",0,0);
     addTarget(@"Master volume",@"faderMain",0,0);
     addTarget(@"Soundboard volume",@"faderFX",0,0);
-    for(int d=0;d<2;d++){
+    for(int d=0;d<4;d++){
         NSArray *names=@[@"Play / pause",@"Cue",@"Sync",@"Volume",@"Pitch",@"Low EQ",@"Mid EQ",@"High EQ",@"Filter",@"Loop",@"Key lock",@"Load selection",@"Seek backward",@"Seek forward",@"Reverse",@"Censor",@"Jog wheel (relative CC)"];
         NSArray *ops=@[@"play",@"cue",@"sync",@"faderGain",@"faderPitch",@"eq",@"eq",@"eq",@"filter",@"loop",@"lock",@"load",@"seek",@"seek",@"reverse",@"censor",@"faderJog"];
         for(int i=0;i<names.count;i++) addTarget([NSString stringWithFormat:@"Deck %d · %@",d+1,names[i]],ops[i],d,i==12?-5:i==13?5:i>=5&&i<=7?i-5:0);
@@ -285,15 +335,32 @@ static void createTargets(void) {
     for(int i=0;i<8;i++) addTarget([NSString stringWithFormat:@"Sample %d",i+1],@"pad",0,i);
     addTarget(@"Previous track",@"row",0,-1);addTarget(@"Next track",@"row",0,1);
     addTarget(@"Stop all samples",@"stopAll",0,0);
-    for(int d=0;d<2;d++) {
+    for(int d=0;d<4;d++) {
         addTarget([NSString stringWithFormat:@"Deck %d · Jog wheel (CC centered at 64)",d+1],@"faderDial",d,0);
         addTarget([NSString stringWithFormat:@"Deck %d · Eject",d+1],@"eject",d,0);
         addTarget([NSString stringWithFormat:@"Deck %d · Loop in",d+1],@"in",d,0);
         addTarget([NSString stringWithFormat:@"Deck %d · Loop out",d+1],@"out",d,0);
     }
     NSArray *stems=@[@"Prepare",@"Vocal",@"Melody",@"Bass",@"Drums",@"Acapella",@"Instrumental",@"Full mix"];
-    for(int d=0;d<2;d++) for(int i=0;i<stems.count;i++)
+    for(int d=0;d<4;d++) for(int i=0;i<stems.count;i++)
         addTarget([NSString stringWithFormat:@"Deck %d · Stems · %@",d+1,stems[i]],@"stem",d,i);
+    addTarget(@"Headphones · Volume",@"faderPhones",0,0);
+    addTarget(@"Headphones · Cue / master mix",@"faderBlend",0,0);
+    addTarget(@"Browse · Relative encoder",@"faderBrowse",0,0);
+    for(int bank=0;bank<4;bank++) addTarget([NSString stringWithFormat:@"Sampler · Bank %c",'A'+bank],@"bank",0,bank);
+    NSArray *extra=@[@[@"Headphone cue",@"monitor"],@[@"Quantize",@"quantize"],@[@"Reset tempo",@"pitchReset"],
+        @[@"Platter touch",@"platter"],@[@"Platter velocity",@"faderPlatter"],@[@"Platter rim",@"faderRim"],
+        @[@"Needle search",@"faderNeedle"],@[@"Reloop",@"reloop"],@[@"Key sync",@"syncKey"],
+        @[@"Key up",@"shiftKey",@1],@[@"Key down",@"shiftKey",@-1],@[@"Reset key",@"shiftKey"],
+        @[@"FX bypass",@"bypass"],@[@"FX type",@"faderEffect",@(FX_TYPE)],@[@"FX wet / dry",@"faderEffect",@(FX_MIX)],
+        @[@"FX beat division",@"faderEffect",@(FX_DIVISION)],@[@"FX source",@"faderEffect",@(FX_SCOPE)],
+        @[@"FX feedback",@"faderEffect",@(FX_FEEDBACK)]];
+    for(int d=0;d<4;d++) {
+        for(NSArray *item in extra)
+            addTarget([NSString stringWithFormat:@"Deck %d · %@",d+1,item[0]],item[1],d,item.count>2?[item[2] intValue]:0);
+        for(int n=1;n<=64;n*=2) for(int sign=-1;sign<=1;sign+=2)
+            addTarget([NSString stringWithFormat:@"Deck %d · Jump %+d beats",d+1,sign*n],@"jump",d,sign*n);
+    }
 }
 NSArray *dj_target_names(void) {
     NSMutableArray *names=[NSMutableArray new];
@@ -313,10 +380,12 @@ static void saveMap(void) {
     deviceMaps[selected.deviceID]=selected.mappings;
     [deviceMaps writeToFile:dj_store_file(@"Controllers.plist") atomically:YES];
 }
+#include "midi_profiles.h"
 void dj_forget(int index) {
+    clearLamps(selected);
     learning=-1;
     for (NSString *key in selected.mappings.allKeys) if ([selected.mappings[key] isEqual:targets[index][3]]) {
-        if ([selected.pressed containsObject:key] && [targets[index][0] isEqual:@"censor"]) sendControl(targets[index],NO,0);
+        if ([selected.pressed containsObject:key] && ([targets[index][0] isEqual:@"censor"] || [targets[index][0] isEqual:@"platter"])) sendControl(targets[index],NO,0);
         [selected.pressed removeObject:key];
         [selected.mappings removeObjectForKey:key];
     }
@@ -332,7 +401,7 @@ static void midiMessage(Controller *device,int status,int number,int velocity) {
     if (device==selected && learning>=0 && (velocity || kind==0xb0 || kind==0xe0)) {
         int target=(int)learning;
         if ([device.pressed containsObject:key]) {
-            for (NSArray *b in targets) if ([device.mappings[key] isEqual:b[3]] && [b[0] isEqual:@"censor"]) sendControl(b,NO,0);
+            for (NSArray *b in targets) if ([device.mappings[key] isEqual:b[3]] && ([b[0] isEqual:@"censor"] || [b[0] isEqual:@"platter"])) sendControl(b,NO,0);
             [device.pressed removeObject:key];
         }
         dj_forget(target);
@@ -369,8 +438,8 @@ NSArray *dj_midi_devices(void) {
 static void disconnectDevice(NSNumber *token) {
     Controller *device=connected[token];
     if (selected==device) { learning=-1; selected=nil; }
-    for(NSString *key in device.pressed) for(NSArray *b in targets)
-        if ([device.mappings[key] isEqual:b[3]] && [b[0] isEqual:@"censor"]) sendControl(b,NO,0);
+    clearLamps(device);
+    releaseBindings(device);
     MIDIPortDisconnectSource(inputPort,device.source);
     [connected removeObjectForKey:token];
 }
@@ -395,6 +464,7 @@ BOOL dj_connect(NSArray *item) {
     selected.deviceID=item[2];
     selected.mappings=[deviceMaps[selected.deviceID] mutableCopy] ?: [NSMutableDictionary new];
     selected.pressed=[NSMutableSet new];
+    selected.lamps=[NSMutableDictionary new];
     connected[@(portGeneration)]=selected;
     return YES;
 }
@@ -418,6 +488,12 @@ void dj_start_controls(void) {
     if (MIDIClientCreateWithBlock(CFSTR("Sanguine"),&client,^(const MIDINotification *note){
         if(note->messageID==kMIDIMsgSetupChanged) dispatch_async(dispatch_get_main_queue(),^{
             NSArray *devices=dj_midi_devices();
+            NSArray *destinations=dj_led_destinations();
+            for (Controller *controller in connected.allValues) {
+                BOOL present=NO;
+                for(NSArray *dev in destinations) if([dev[1] unsignedIntValue]==controller.destination) present=YES;
+                if(!present) {controller.destination=0;[controller.lamps removeAllObjects];}
+            }
             for (NSNumber *token in connected.allKeys) {
                 Controller *device=connected[token];
                 BOOL found=NO;
@@ -429,6 +505,8 @@ void dj_start_controls(void) {
             dj_refresh_controls();
         });
     })!=noErr) return;
+    if (MIDIOutputPortCreate(client,CFSTR("Sanguine pad lights"),&ledPort)==noErr)
+        [NSTimer scheduledTimerWithTimeInterval:.05 repeats:YES block:^(NSTimer *t){refreshLamps();}];
     MIDIInputPortCreateWithProtocol(client,CFSTR("Deck controls"),kMIDIProtocol_1_0,&inputPort,
         ^(const MIDIEventList *list,void *ref){
             const MIDIEventPacket *packet=&list->packet[0];

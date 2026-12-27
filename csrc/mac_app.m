@@ -1,9 +1,11 @@
 #import <AppKit/AppKit.h>
 #import <CommonCrypto/CommonDigest.h>
+#import "fx_api.h"
 
 // Blood uses a transparent native toolbar to align the traffic lights. AppKit
 // moves it to an opaque, separate window in fullscreen, above our Metal view.
 void dj_configure_window(void) {
+    dj_fx_init();
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     __block NSToolbar *hiddenToolbar;
     [center addObserverForName:NSWindowWillEnterFullScreenNotification object:nil queue:nil
@@ -120,3 +122,5 @@ const char *dj_install_update(const char *url, const char *version, const char *
         }
     }
 }
+
+#import "fx_panel.h"

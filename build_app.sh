@@ -13,7 +13,7 @@ rm -rf "$APP_DIR"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources" "$APP_DIR/Contents/Helpers"
 
 cp ./blood-dj "$APP_DIR/Contents/MacOS/Sanguine"
-cp assets/Demucs-LICENSE.txt "$APP_DIR/Contents/Resources/"
+cp assets/MusicSelection.js assets/Demucs-LICENSE.txt "$APP_DIR/Contents/Resources/"
 chmod +x "$APP_DIR/Contents/MacOS/Sanguine"
 if [ -f ./assets/AppIcon.icns ]; then
     cp ./assets/AppIcon.icns "$APP_DIR/Contents/Resources/AppIcon.icns"
@@ -45,9 +45,9 @@ cat > "$APP_DIR/Contents/Info.plist" << 'EOF'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.4.0</string>
+    <string>0.5.0</string>
     <key>CFBundleVersion</key>
-    <string>12</string>
+    <string>13</string>
     <key>LSArchitecturePriority</key>
     <array>
         <string>arm64</string>
@@ -56,6 +56,8 @@ cat > "$APP_DIR/Contents/Info.plist" << 'EOF'
     <string>12.0</string>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>Import selected tracks and their local file locations from Music when you click From Music.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>Sanguine uses audio devices for live DJ playback and recording.</string>
 </dict>

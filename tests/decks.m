@@ -10,16 +10,16 @@ __attribute__((constructor)) static void test(void) {
             if(++n>150)exit(2);
             if(!NSApp.windows.count || dj_lib_count()<2)return;
             ++seen;
-            if(seen<=20 && (dj_deck_has_track(0)||dj_deck_has_track(1)||dj_deck_is_loading(0)||dj_deck_is_loading(1))){
+            for(int i=0;i<4;i++) if(seen<=20 && (dj_deck_has_track(i)||dj_deck_is_loading(i))){
                 NSLog(@"FAIL deck populated without a user request");exit(1);
             }
             if(seen==20) {
-                NSLog(@"PASS both decks empty with %d library tracks",dj_lib_count());
+                NSLog(@"PASS all four decks empty with %d library tracks",dj_lib_count());
                 NSString *path = [@(getenv("HOME")) stringByAppendingPathComponent:@"Music/a.wav"];
                 dj_deck_load_file(1,path.fileSystemRepresentation,"Test","Test","Test");
             }
             if(seen>20 && dj_deck_has_track(1)){
-                if(dj_deck_has_track(0) || dj_deck_is_loading(0)) exit(1);
+                for(int i=0;i<4;i++) if(i!=1 && (dj_deck_has_track(i) || dj_deck_is_loading(i))) exit(1);
                 NSLog(@"PASS explicit load on deck 2 only");exit(0);
             }
         }];
