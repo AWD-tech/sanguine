@@ -1,6 +1,6 @@
 {
-  "version": "0.6.1",
-  "url": "https://github.com/AWD-tech/sanguine/releases/download/v0.6.1/Sanguine-macOS-arm64.zip",
-  "sha256": "a77835a20a9b64042246b12a7c8c126a73b1aee037c6e135b185a7564d33d464",
-  "notes": "Improved BPM detection and YouTube tempo display. Right-click a Spotify or YouTube track to edit BPM and key. Corrections survive sync. Finish your set before updating."
+  "version": "0.7.0",
+  "url": "https://github.com/AWD-tech/sanguine/releases/download/v0.7.0/Sanguine-macOS-arm64.zip",
+  "sha256": "0c6b040b1c982474c1a4675b4cd219064138b21cc171109d1da82ca3dff8e796",
+  "notes": "New four-deck and Prep layouts, resizable panels, key sync, Sections, stem mixing, Automix, Dual Browse, Looper, OSC and optional Cue Sync. Finish your set before updating."
 }
