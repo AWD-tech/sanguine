@@ -44,7 +44,9 @@ Start in **All Audio**. Click **+ New** beside Playlists or right-click a select
 
 Right-click a track to choose a deck, edit track details, set a colour or manage local files. Edits are stored in Sanguine. Removing a track from a playlist leaves the source file intact. Removing it from the local library hides it for the session.
 
-Double-click the **BPM** cell of a local or matched track to edit its beatgrid. Type the BPM, tap Space in time, or use Option + ↑ / ↓ to double or halve it. Adjust the first downbeat, then choose **Save & Lock**. **Use detected** restores automatic analysis. The lock survives rescans and reanalysis.
+Right-click a Spotify or YouTube track and choose **Edit BPM & Key**. Enter BPM, choose a key by Camelot number or musical name, then save. These edits stay in Sanguine through sync. Clear the BPM or choose **Automatic** to restore detection. Reload a track to apply changes on deck. A locked local beatgrid takes priority.
+
+Double-click the **Key** cell to edit a local key. Double-click the **BPM** cell of a local track to edit its beatgrid. Type the BPM, tap Space in time, or use Option + ↑ / ↓ to double or halve it. Adjust the first downbeat, then choose **Save & Lock**. **Use detected** restores automatic analysis. The lock survives rescans and reanalysis.
 
 **Sync** refreshes the watched folders and playlists. **Spotify Sync** accepts public playlist, album or track links. The progress bar shows processed tracks, remaining tracks and failures. Choose **Retry sync** after an error. Public previews can omit tracks. Sanguine uses available export data and analyses matched local audio. A dash means a value is unavailable.
 

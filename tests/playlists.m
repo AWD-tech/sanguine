@@ -38,9 +38,33 @@ int main(void) { @autoreleasepool {
     dj_playlist_import(@"db:1",@"One",@[@{@"title":@"Item"}]);
     dj_playlist_import(@"db:2",@"Two",@[@{@"title":@"Item"}]);
     assert(dj_playlist_batch_end() && dj_lists_gen()==old+1 && dj_lists_count()==4);
+    assert(parseBPM(@"122,25")==122.25 && parseBPM(@"  ")==0);
+    assert(parseBPM(@"41")==41 && parseBPM(@"400")==400);
+    for (NSString *bad in @[@"0",@"40",@"401",@"1e2",@"nan",@"123 BPM",@"122.2.2",@"99.124"])
+        assert(parseBPM(bad)<0);
+    NSString *uri=@"spotify:track:one";
+    NSString *identifier=mixID(uri,uri);
+    assert(saveMix(identifier,122.25,@"3B")==9);
+    dj_playlist_import(@"spotify:refresh",@"New",@[@{@"title":@"Same song",@"uri":uri,@"kind":@2}]);
+    lists=nil; edits=nil;
+    assert(dj_mix_attrs("/new/local/file",uri.UTF8String));
+    assert(dj_row_value(0)==122.25 && [record[@"key"] isEqual:@"3B"]);
+    float bpm=0;int num=0,major=0;
+    dj_mix_override("/new/local/file",uri.UTF8String,&bpm,&num,&major);
+    assert(bpm==122.25 && num==3 && major);
+    assert(!dj_mix_attrs("/new/local/file","spotify:track:two"));
+    assert(saveMix(identifier,0,@"8A")==9);
+    dj_mix_override("",uri.UTF8String,&bpm,&num,&major);
+    assert(bpm==0 && num==8 && !major);
+    assert(saveMix(identifier,122,nil)==9);
+    dj_mix_override("",uri.UTF8String,&bpm,&num,&major);
+    assert(bpm==122 && num==0);
+    assert(saveMix(identifier,0,nil)==9 && !dj_mix_attrs("",uri.UTF8String));
+    assert(dj_track_attrs("/some/track")==5);
     damaged=YES;
+    assert(saveMix(identifier,128,@"2A")==-2 && !dj_mix_attrs("",uri.UTF8String));
     dj_playlist_batch_begin();
     dj_playlist_import(@"db:3",@"Three",@[@{@"title":@"Unsaved"}]);
-    assert(!dj_playlist_batch_end() && dj_lists_count()==4);
+    assert(!dj_playlist_batch_end() && dj_lists_count()==5);
     puts("PASS mixed playlists, persistent colours, sync isolation, stable reorder and removal");
 } }

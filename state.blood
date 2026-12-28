@@ -188,7 +188,7 @@ pub enum Msg {
     // Track Selection, Keyboard Nav, Double-Click & Drag-and-Drop
     SelectRow { row_id: i32 }
     MultiRow { row: i32, range: bool }
-    RowMenu { row: i32, tempo: bool }
+    RowMenu { row: i32, edit: i32 }
     ListOpen { index: i32 }
     ListManage { index: i32 }
     RetrySync
@@ -661,7 +661,7 @@ priv fn refresh_youtube_bpms(mut s: AppState) {
         if !deck.has_track || deck.loading || deck.bpm <= 40.0 || deck.genre != "YouTube" { continue }
         for i in 0..s.yt_results.len() {
             let id = s.yt_results[i].video_id
-            if id.len() == 11 && deck.path.contains("/yt/${id}.") {
+            if !s.yt_results[i].manual_bpm && id.len() == 11 && deck.path.contains("/yt/${id}.") {
                 s.yt_results[i].bpm = deck.bpm
             }
         }
@@ -1708,7 +1708,7 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
         // Selection, Keyboard Nav (strictly visible rows!) & Drag-and-Drop
         Msg.SelectRow { row_id } => { s.dragging = Option.None; select_one(mut s, row_id) }
         Msg.MultiRow { row, range } => multi_select(mut s, row, range)
-        Msg.RowMenu { row, tempo } => track_menu(mut s, row, tempo)
+        Msg.RowMenu { row, edit } => track_menu(mut s, row, edit)
         Msg.ListOpen { index } => open_list(mut s, index)
         Msg.ListManage { index } => manage_list(mut s, index)
         Msg.RetrySync => { if !s.spotify_syncing { DjNative.dj_spotify_retry() } }

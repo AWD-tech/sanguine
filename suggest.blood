@@ -9,6 +9,9 @@ pub struct TrackInfo {
     pub video_id: str = ""
     pub ref: str = ""
     pub color: i32 = 0
+    pub manual_bpm: bool = false
+    pub original_bpm: f32 = 0.0
+    pub original_key: str = ""
     pub title: str
     pub artist: str
     pub genre: str

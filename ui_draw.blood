@@ -1923,9 +1923,10 @@ priv fn draw_dj_track_row(skin: Skin, base: i32, row_num: u64, win_w: f32, t: Tr
                 let right = ev.rect.w - ev.x
                 let bpm_edge = 10.0 + 58.0 + col_g_w + 50.0 + 18.0
                 if button == ui.Button.Right || ev.mods.ctrl {
-                    ui.Reply.Send(Msg.RowMenu { row: t_idx, tempo: false })
+                    ui.Reply.Send(Msg.RowMenu { row: t_idx, edit: 0 })
                 } else if button == ui.Button.Left && clicks >= 2 {
-                    if right >= bpm_edge && right <= bpm_edge + 48.0 { ui.Reply.Send(Msg.RowMenu { row: t_idx, tempo: true }) }
+                    if right >= bpm_edge && right <= bpm_edge + 48.0 { ui.Reply.Send(Msg.RowMenu { row: t_idx, edit: 1 }) }
+                    else if right >= bpm_edge - 56.0 && right <= bpm_edge - 6.0 { ui.Reply.Send(Msg.RowMenu { row: t_idx, edit: 2 }) }
                     else { ui.Reply.Send(Msg.DoubleClickLibTrack { lib_idx: t_idx, force: ev.mods.shift }) }
                 } else if button == ui.Button.Left && (ev.mods.cmd || ev.mods.shift) {
                     ui.Reply.Send(Msg.MultiRow { row: t_idx, range: ev.mods.shift })

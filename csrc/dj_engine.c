@@ -925,7 +925,7 @@ static int cmp_float_asc(const void *a, const void *b) {
     return (fa > fb) - (fa < fb);
 }
 
-static void analyze_track_dsp(AudioTrackBuf *tb) {
+static void analyze_track_dsp(AudioTrackBuf *tb,float manual_bpm) {
     if (!tb || !tb->pcm || tb->frames == 0) return;
 
     uint64_t frames = tb->frames;
@@ -1169,7 +1169,7 @@ static void analyze_track_dsp(AudioTrackBuf *tb) {
                     tb->bpm=detected;
                 }
                 /* 4-Beat Bar-1 Kick-Downbeat Phase Comb + Median Transient Attack Alignment! */
-                double bpm_d = (double)(tb->bpm > 40.0f ? tb->bpm : 120.0f);
+                double bpm_d = manual_bpm>40 ? manual_bpm : (tb->bpm > 40.0f ? tb->bpm : 120.0f);
                 double beat_hops = 12000.0 / bpm_d;
                 int p_steps = (int)beat_hops;
                 if (p_steps < 20) p_steps = 20;
@@ -2682,6 +2682,8 @@ typedef struct {
     bool is_youtube;
     char yt_id[32];
     char yt_search_query[DJ_STR_PATH];
+    float manual_bpm;
+    int manual_key,manual_major;
     uint64_t buffered;
 } LoadJob;
 
@@ -2717,7 +2719,7 @@ static AudioTrackBuf *prepare_track(const LoadJob *job, const char *path, float 
     if (job->title[0]) str_copy(tb->title, sizeof(tb->title), job->title);
     if (job->artist[0]) str_copy(tb->artist, sizeof(tb->artist), job->artist);
     if (job->genre[0]) str_copy(tb->genre, sizeof(tb->genre), job->genre);
-    analyze_track_dsp(tb);
+    analyze_track_dsp(tb,job->manual_bpm);
     return tb;
 }
 
@@ -2737,6 +2739,13 @@ static bool publish_track(LoadJob *job, AudioTrackBuf *tb, bool partial) {
     // Keep short previews playable without publishing an intro-only guess.
     if (partial && tb->frames < 10*DJ_SAMPLE_RATE) tb->bpm=0;
     LibraryRecall recall = library_read(tb);
+    // Keep automatic measurements intact for reset. A saved beatgrid still
+    // takes priority in library_restore, including during a buffered load.
+    if (job->manual_bpm>=41 && job->manual_bpm<=400) tb->bpm=job->manual_bpm;
+    if (job->manual_key>=1 && job->manual_key<=12) {
+        tb->camelot_num=job->manual_key;
+        tb->camelot_maj=job->manual_major;
+    }
     bool auto_stems=!partial && !job->is_youtube && atomic_load(&auto_prepare_stems);
     // Probe saved analysis on the loader thread, before taking any engine lock.
     bool restore_stems=!partial && !job->is_youtube && !auto_stems && dj_stem_cache_exists(tb->pcm,tb->frames,dj_stem_quality());
@@ -3027,7 +3036,10 @@ static void *deck_load_worker(void *arg) {
     return NULL;
 }
 
-static void start_deck_load(LoadJob *job) {
+extern void dj_mix_override(const char *,const char *,float *,int *,int *);
+static void start_deck_load(LoadJob *job,const char *ref,const char *uri) {
+    // Snapshot main-thread playlist edits before handing off to the loader.
+    dj_mix_override(ref,uri,&job->manual_bpm,&job->manual_key,&job->manual_major);
     Deck *deck = &G.decks[job->deck_idx];
     pthread_mutex_lock(&G.ui_mu);
     job->request = ++G.deck_request[job->deck_idx];
@@ -3806,7 +3818,7 @@ void dj_deck_load_file(int32_t deck, const char *path, const char *title, const 
     if (artist) str_copy(job->artist, sizeof(job->artist), artist);
     if (genre) str_copy(job->genre, sizeof(job->genre), genre);
     job->is_youtube = false;
-    start_deck_load(job);
+    start_deck_load(job,path,"");
 }
 
 void dj_deck_load_youtube(int32_t deck, const char *url, const char *yt_id, const char *title, const char *channel) {
@@ -3820,7 +3832,7 @@ void dj_deck_load_youtube(int32_t deck, const char *url, const char *yt_id, cons
     if (channel) str_copy(job->artist, sizeof(job->artist), channel);
     str_copy(job->genre, sizeof(job->genre), "YouTube");
     job->is_youtube = true;
-    start_deck_load(job);
+    start_deck_load(job,url,url);
 }
 
 void dj_deck_toggle_play(int32_t deck) {
@@ -4482,7 +4494,8 @@ void dj_yt_search(const char *query) {
     pthread_mutex_unlock(&G.data_mu);
 }
 
-void dj_load_spotify_saved(int32_t deck, const char *title, const char *artist) {
+void dj_load_spotify_row(int32_t deck,const char *title,const char *artist,const char *path,
+                         const char *ref,const char *uri,const char *genre) {
     if (deck < 0 || deck >= DJ_DECKS || !title || !title[0]) return;
     if (!artist) artist = "";
     LoadJob *job = calloc(1, sizeof *job);
@@ -4490,10 +4503,19 @@ void dj_load_spotify_saved(int32_t deck, const char *title, const char *artist) 
     job->deck_idx = deck;
     str_copy(job->title, sizeof(job->title), title);
     str_copy(job->artist, sizeof(job->artist), artist);
-    str_copy(job->genre, sizeof(job->genre), "Spotify");
-    job->is_youtube = true;
-    snprintf(job->yt_search_query, sizeof(job->yt_search_query), "%s %s", artist, title);
-    start_deck_load(job);
+    if (path[0]) {
+        str_copy(job->path,sizeof(job->path),path);
+        str_copy(job->genre,sizeof(job->genre),genre);
+    } else {
+        str_copy(job->genre, sizeof(job->genre), "Spotify");
+        job->is_youtube = true;
+        snprintf(job->yt_search_query, sizeof(job->yt_search_query), "%s %s", artist, title);
+    }
+    start_deck_load(job,ref,uri);
+}
+
+void dj_load_spotify_saved(int32_t deck,const char *title,const char *artist) {
+    dj_load_spotify_row(deck,title,artist,"","","","");
 }
 
 void dj_lib_rescan(void) {

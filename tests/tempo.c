@@ -52,6 +52,10 @@ static AudioTrackBuf *preview(int seconds,float bpm) {
 }
 
 static void buffered_grids(void) {
+    LoadJob manual={.deck_idx=2,.is_youtube=true,.manual_bpm=126.5f,.manual_key=9,.manual_major=1};
+    assert(publish_track(&manual,preview(6,63),true));
+    assert(publish_track(&manual,preview(120,63),false));
+    assert(dj_deck_bpm(2)==126.5 && dj_deck_camelot_num(2)==9 && dj_deck_camelot_maj(2)==1);
     LoadJob job={.deck_idx=1,.is_youtube=true};
     Deck *d=&G.decks[1];
     assert(publish_track(&job,preview(6,81),true));

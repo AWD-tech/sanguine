@@ -36,6 +36,14 @@ priv fn apply_attrs(mut t: TrackInfo) needs { DjNative } {
                 let title = field(0)
                 if !title.is_empty() { t.title = title; t.artist = field(1); t.genre = field(2) }
             }
+            let uri = std.ffi.CStr.from_str(t.uri)?
+            if DjNative.dj_mix_attrs(ref, uri) != 0 {
+                t.original_bpm = t.bpm
+                t.original_key = camelot_label(t.cam_num, t.cam_maj)
+                let bpm = DjNative.dj_row_value(0)
+                if bpm > 40.0 { t.bpm = bpm; t.manual_bpm = true }
+                read_key(mut t, field(6))
+            }
         } catch { std.Malformed { .. } => () }
     }
 }
@@ -163,8 +171,11 @@ priv fn stage_row(t: TrackInfo) needs { DjNative } {
             let title = std.ffi.CStr.from_str(t.title)?
             let artist = std.ffi.CStr.from_str(t.artist)?
             let genre = std.ffi.CStr.from_str(t.genre)?
-            let key = std.ffi.CStr.from_str(camelot_label(t.cam_num, t.cam_maj))?
-            DjNative.dj_rows_add(t.kind, t.index - LIST_BASE, ref, path, uri, id, title, artist, genre, key, t.bpm, t.duration_sec)
+            // Keep the original measurement in playlist copies so reset is reversible.
+            let raw_key = if t.original_key.is_empty() { camelot_label(t.cam_num, t.cam_maj) } else { t.original_key.clone() }
+            let key = std.ffi.CStr.from_str(raw_key)?
+            let bpm = if t.manual_bpm { t.original_bpm } else { t.bpm }
+            DjNative.dj_rows_add(t.kind, t.index - LIST_BASE, ref, path, uri, id, title, artist, genre, key, bpm, t.duration_sec)
         } catch { std.Malformed { .. } => () }
     }
 }
@@ -186,10 +197,10 @@ priv fn stage_rows(s: AppState) needs { DjNative } {
     }
 }
 
-priv fn track_menu(mut s: AppState, row: i32, tempo: bool) needs { DjNative } {
-    if tempo || !row_selected(s, row) { select_one(mut s, row) }
+priv fn track_menu(mut s: AppState, row: i32, edit: i32) needs { DjNative } {
+    if edit != 0 || !row_selected(s, row) { select_one(mut s, row) }
     stage_rows(s)
-    let result = DjNative.dj_track_menu(s.active_list, if tempo { 1 } else { 0 })
+    let result = DjNative.dj_track_menu(s.active_list, edit)
     if result >= 100 { open_list(mut s, result - 100) }
     else if result >= 1 && result <= 4 { load_lib_into_deck(mut s, result - 1, row, false) }
     else if result == 5 { library_input(mut s, "remove", 1) }
@@ -197,12 +208,12 @@ priv fn track_menu(mut s: AppState, row: i32, tempo: bool) needs { DjNative } {
     else if result == 7 { s.status_banner = "Preparing stems…" }
     else if result == 8 { clear_rows(mut s); s.status_banner = "Removed from playlist" }
     else if result == -2 { s.status_banner = "Could not save playlist. Check free space." }
-    else if result == -4 { s.status_banner = "BPM editing requires a matched audio file" }
+    else if result == 9 { s.status_banner = "Track details saved · Reload the track to apply deck changes" }
     else if result == -5 { s.status_banner = "Stem preparation busy or track unavailable" }
 }
 
 priv fn load_saved(mut s: AppState, deck: i32, t: TrackInfo) needs { DjNative } {
-    if !t.path.is_empty() {
+    if !t.path.is_empty() && t.kind != 2 {
         engine_load_file(deck, t.path, t.title, t.artist, t.genre)
         mark_path_played(mut s, t.path)
     } else if t.kind == 1 && !t.video_id.is_empty() {
@@ -212,9 +223,14 @@ priv fn load_saved(mut s: AppState, deck: i32, t: TrackInfo) needs { DjNative } 
             try {
                 let title = std.ffi.CStr.from_str(t.title)?
                 let artist = std.ffi.CStr.from_str(t.artist)?
-                DjNative.dj_load_spotify_saved(deck, title, artist)
+                let path = std.ffi.CStr.from_str(t.path)?
+                let ref = std.ffi.CStr.from_str(t.ref)?
+                let uri = std.ffi.CStr.from_str(t.uri)?
+                let genre = std.ffi.CStr.from_str(t.genre)?
+                DjNative.dj_load_spotify_row(deck, title, artist, path, ref, uri, genre)
             } catch { std.Malformed { .. } => () }
         }
+        if !t.path.is_empty() { mark_path_played(mut s, t.path) }
     } else { s.status_banner = "No matching file for ${t.title}"; return }
     s.status_banner = "Loading ${t.title} → Deck ${deck + 1}"
 }
@@ -289,7 +305,7 @@ pub fn context_input(mut s: AppState, scene: ui.Scene<Msg>) needs { DjNative } {
         for i in 0..ids.len() {
             let row = ids[i]
             if scene.rect_of(table.child("row-${i}-${row}")) is .Some(rect) {
-                if inside_box(rect, x, y) { track_menu(mut s, row, false); return }
+                if inside_box(rect, x, y) { track_menu(mut s, row, 0); return }
             }
         }
     }
