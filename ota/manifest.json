@@ -1,6 +1,6 @@
 {
-  "version": "0.5.1",
-  "url": "https://github.com/AWD-tech/sanguine/releases/download/v0.5.1/Sanguine-macOS-arm64.zip",
-  "sha256": "9ddb28bcf1f945e4fef0bb07826a39002bae57cf9f81a7737b0f28ddb7ff3701",
-  "notes": "Prevents duplicate Dock icons on updates started from v0.5.1 onward. Older updaters may leave one last duplicate. Finish your mix before restarting. Physical hardware unverified."
+  "version": "0.6.0",
+  "url": "https://github.com/AWD-tech/sanguine/releases/download/v0.6.0/Sanguine-macOS-arm64.zip",
+  "sha256": "0150c6f379140ecd91568be46e9328d572059051994e99d6bbfd129507531482",
+  "notes": "Mixed playlists, track menus and selection, sync progress, BPM editing and locks, High Quality stems and green update alerts. HTDemucs FT is experimental. Finish your set before updating."
 }
