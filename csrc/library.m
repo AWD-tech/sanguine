@@ -100,6 +100,8 @@ void dj_library_open(void) {
         const char *schema=
             "PRAGMA journal_mode=WAL;"
             "CREATE TABLE IF NOT EXISTS markers(audio TEXT,item INTEGER,a REAL,b REAL,PRIMARY KEY(audio,item));"
+            "CREATE TABLE IF NOT EXISTS analysis_v1(path TEXT PRIMARY KEY,audio TEXT,bytes INTEGER,mtime INTEGER,"
+            " bpm REAL,beat REAL,duration REAL,camelot INTEGER,major INTEGER);"
             "CREATE TABLE IF NOT EXISTS media(path TEXT PRIMARY KEY,audio TEXT,bpm REAL,key TEXT);"
             "CREATE TABLE IF NOT EXISTS plays(id INTEGER PRIMARY KEY,session TEXT,played INTEGER,deck INTEGER,"
             " title TEXT,artist TEXT,genre TEXT,path TEXT,bpm REAL,key TEXT);"
@@ -157,6 +159,8 @@ void dj_library_lookup(const char *idString,const char *path,float bpm,int key,i
         });
     }
 }
+
+#import "tempo_editor.h"
 
 static NSString *startSet(void) {
     dj_library_reset_plays();

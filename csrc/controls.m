@@ -282,12 +282,31 @@ static NSEvent *shortcut(NSEvent *e) {
 // Blood translates keyboard events directly in its poll loop, before AppKit's
 // sendEvent: monitors. Only consume bound console keys at dequeue time. Native
 // text fields, dialogs and other windows always keep their own key handling.
+// Blood forwards secondary clicks to AppKit without generating a Button.Right
+// event. Keep their position for the next presented-scene hit test. Never send
+// a synthetic primary click, which could trigger a deck or sample pad.
+static NSPoint contextPoint;
+static BOOL contextPending;
+float dj_take_context_x(void) {
+    if (!contextPending) return -1;
+    contextPending=NO;
+    return contextPoint.x;
+}
+float dj_context_y(void) {return contextPoint.y;}
+
 @interface SanguineApplication : NSApplication
 @end
 @implementation SanguineApplication
 - (NSEvent *)nextEventMatchingMask:(NSEventMask)mask untilDate:(NSDate *)limit
                             inMode:(NSRunLoopMode)mode dequeue:(BOOL)dequeue {
     NSEvent *e=[super nextEventMatchingMask:mask untilDate:limit inMode:mode dequeue:dequeue];
+    if (dequeue && e.type==NSEventTypeRightMouseDown && console && e.window==console &&
+        [mode isEqual:NSDefaultRunLoopMode] && !self.modalWindow && !console.attachedSheet) {
+        NSView *v=console.contentView;
+        NSPoint p=[v convertPoint:e.locationInWindow fromView:nil];
+        contextPoint=NSMakePoint(p.x,v.isFlipped?p.y:NSHeight(v.bounds)-p.y);
+        contextPending=YES;
+    }
     if (dequeue && mask==NSEventMaskAny && [mode isEqual:NSDefaultRunLoopMode] && !self.modalWindow &&
         (e.type==NSEventTypeKeyDown || e.type==NSEventTypeKeyUp) && !shortcut(e)) {
         // Wake the runner even when this key was the only pending event.

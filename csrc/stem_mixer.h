@@ -96,12 +96,12 @@ static void prepare_stems(void *unused) {
         for (int i=0; i<3; i++) parts[i]=calloc(2*tb->frames,sizeof(float));
         if (!parts[0] || !parts[1] || !parts[2]) status=STEM_MEMORY;
         else {
-            cached=!tb->stem_remote && dj_stem_cache_load(tb->pcm,tb->frames,parts);
-            status=cached ? 100 : tb->stem_cache_only ? 0 : dj_separate_pcm(tb->pcm,tb->frames,parts,stem_progress,tb);
+            cached=!tb->stem_remote && dj_stem_cache_load(tb->pcm,tb->frames,parts,tb->stem_quality);
+            status=cached ? 100 : tb->stem_cache_only ? 0 : dj_separate_pcm(tb->pcm,tb->frames,parts,stem_progress,tb,tb->stem_quality);
             if (status==100 && stem_progress(tb,99)) {
                 envelope=stem_analyze(tb,parts);
                 if (!cached && !tb->stem_remote)
-                    cached=dj_stem_cache_save(tb->pcm,tb->frames,parts);
+                    cached=dj_stem_cache_save(tb->pcm,tb->frames,parts,tb->stem_quality);
             }
         }
     }
@@ -124,16 +124,55 @@ static void prepare_stems(void *unused) {
 }
 
 static dispatch_queue_t stem_queue;
+static pthread_once_t stem_once=PTHREAD_ONCE_INIT;
 static void init_stem_queue(void) {
     stem_queue=dispatch_queue_create("dev.blood.sanguine.stems",
         dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL,QOS_CLASS_UTILITY,0));
 }
 
+// Library preparation shares the deck queue so only one model runs at once.
+// No track, transport or mixer state is changed by this path.
+static float *decode_file_ffmpeg(const char *path,uint64_t *frames);
+typedef struct {
+    const char *path;
+    int quality, status;
+    StemProgress progress;
+    void *context;
+} StemFileJob;
+
+static void prepare_file_stems(void *ptr) {
+    StemFileJob *job=ptr;
+    if (!job->progress(job->context,STEM_STARTING)) return;
+    uint64_t frames=0;
+    float *pcm=decode_file_ffmpeg(job->path,&frames);
+    if (!pcm || !frames) { free(pcm); job->status=STEM_FILE; return; }
+    if (frames>DJ_SAMPLE_RATE*60*8) { free(pcm); job->status=STEM_LENGTH; return; }
+    float *parts[3];
+    for(int i=0;i<3;i++) parts[i]=calloc(frames*2,sizeof(float));
+    if (!parts[0] || !parts[1] || !parts[2]) job->status=STEM_MEMORY;
+    else if (dj_stem_cache_load(pcm,frames,parts,job->quality)) job->status=100;
+    else if (!dj_stem_cache_has_space(frames)) job->status=STEM_STORAGE;
+    else {
+        job->status=dj_separate_pcm(pcm,frames,parts,job->progress,job->context,job->quality);
+        if (job->status==100 && !dj_stem_cache_save(pcm,frames,parts,job->quality)) job->status=STEM_STORAGE;
+    }
+    for(int i=0;i<3;i++) free(parts[i]);
+    free(pcm);
+}
+
+int dj_stem_cache_file(const char *path,int quality,StemProgress progress,void *context) {
+    struct stat st;
+    if (!path || path[0]!='/' || !progress || stat(path,&st) || !S_ISREG(st.st_mode)) return STEM_FILE;
+    StemFileJob job={path,quality,0,progress,context};
+    pthread_once(&stem_once,init_stem_queue);
+    dispatch_sync_f(stem_queue,&job,prepare_file_stems);
+    return job.status;
+}
+
 // 0 prepare, 1–4 toggle Vocal/Melody/Bass/Drums, 5–7 shortcuts.
 static void stem_action_for(int di,int action,AudioTrackBuf *expected,bool cache_only) {
     if ((unsigned)di>=DJ_DECKS || (unsigned)action>7) return;
-    static pthread_once_t once=PTHREAD_ONCE_INIT;
-    pthread_once(&once,init_stem_queue);
+    pthread_once(&stem_once,init_stem_queue);
     Deck *d=&G.decks[di];
     pthread_mutex_lock(&G.audio_mu);
     AudioTrackBuf *tb=stem_owner(d->active);
@@ -157,6 +196,7 @@ static void stem_action_for(int di,int action,AudioTrackBuf *expected,bool cache
                 // The current track occupies one deck and is not already queued.
                 tb->stem_status=STEM_QUEUED;
                 tb->stem_cache_only=cache_only;
+                tb->stem_quality=dj_stem_quality();
                 track_buf_retain(tb);
                 pending_stems[kept++]=tb;
                 pending_stem_count=kept;

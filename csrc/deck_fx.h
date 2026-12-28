@@ -40,6 +40,7 @@ void dj_fx_snapshot(int di, FXSnapshot *s) {
         s->bpm=d->active->bpm*(1+d->pitch);
         s->status=tb->stem_status;
         s->cached=tb->stem_cached;
+        s->stem_quality=tb->stem_quality;
         memcpy(s->title,d->active->title,sizeof s->title-1 < sizeof d->active->title ?
                sizeof s->title-1 : sizeof d->active->title);
     }

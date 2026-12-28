@@ -2,11 +2,29 @@
 #import <Accelerate/Accelerate.h>
 #import <CommonCrypto/CommonDigest.h>
 #include "stems.h"
+#include <stdatomic.h>
 
 // Meta HTDemucs, john-rocky's Core ML export. Only the model is downloaded.
 // Never send a track, file path or metadata to the model host.
 static NSString *const modelURL = @"https://github.com/john-rocky/CoreML-Models/releases/download/demucs-v1/HTDemucs_SourceSeparation_F32.mlpackage.zip";
 static NSString *const digest = @"f87aea86519c17674587d1356c3c636bbbcb72f85421411330967bb6f58468d8";
+
+// Raindog's fused export runs four source-specific HTDemucs FT models.
+static NSString *const ftURL = @"https://huggingface.co/raindog-audio-instruments/htdemucs-ft-fused-coreml/resolve/9161c891578a17759579f8918d515e2630cb7f5a/htdemucs_ft_fused.mlpackage.zip";
+static NSString *const ftDigest = @"edecbac3c8610360d8fb0e5370406fdf900742462f7bb66e2f3a6515800614b3";
+
+static _Atomic int selectedQuality;
+
+int dj_stem_ft_supported(void) {
+    if (@available(macOS 15.0, *)) return 1;
+    return 0;
+}
+
+int dj_stem_quality(void) { return atomic_load(&selectedQuality); }
+void dj_stem_set_quality(int quality) {
+    if (quality==STEM_FINE_TUNED && !dj_stem_ft_supported()) quality=STEM_ENHANCED;
+    atomic_store(&selectedQuality, (unsigned)quality<=STEM_FINE_TUNED ? quality : STEM_STANDARD);
+}
 
 static BOOL run(NSString *path, NSArray *args) {
     NSTask *task = [NSTask new];
@@ -17,14 +35,14 @@ static BOOL run(NSString *path, NSArray *args) {
     return task.terminationStatus == 0;
 }
 
-static BOOL verified(NSString *path) {
+static BOOL verified(NSString *path, NSUInteger bytes, NSString *expected) {
     NSData *data = [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:nil];
-    if (data.length != 79076899) return NO;
+    if (data.length != bytes) return NO;
     unsigned char hash[CC_SHA256_DIGEST_LENGTH];
     CC_SHA256(data.bytes, (CC_LONG)data.length, hash);
     NSMutableString *hex = [NSMutableString string];
     for (int i=0; i<sizeof hash; i++) [hex appendFormat:@"%02x", hash[i]];
-    return [hex isEqual:digest];
+    return [hex isEqual:expected];
 }
 
 static MLModel *openModel(NSString *path) {
@@ -33,9 +51,9 @@ static MLModel *openModel(NSString *path) {
     return [MLModel modelWithContentsOfURL:[NSURL fileURLWithPath:path] configuration:config error:nil];
 }
 
-static MLModel *prepare(StemProgress progress, void *ctx, int *status) {
+static MLModel *prepare(StemProgress progress, void *ctx, int *status, BOOL ft) {
     NSString *root = [@(getenv("HOME")) stringByAppendingPathComponent:@"Library/Caches/Sanguine"];
-    NSString *target = [root stringByAppendingPathComponent:@"htdemucs-f87aea86.mlmodelc"];
+    NSString *target = [root stringByAppendingPathComponent:ft ? @"htdemucs-ft-edecbac3.mlmodelc" : @"htdemucs-f87aea86.mlmodelc"];
     NSFileManager *fm = NSFileManager.defaultManager;
     *status = STEM_MODEL;
     if ([fm fileExistsAtPath:target]) {
@@ -46,14 +64,23 @@ static MLModel *prepare(StemProgress progress, void *ctx, int *status) {
     NSString *dir = [root stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
     if (![fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil]) return nil;
     @try {
+        NSUInteger size=ft ? 410973255 : 79076899;
+        // Allow room for the archive, its extraction and the Core ML compiler.
+        if (ft && [[fm attributesOfFileSystemForPath:dir error:nil][NSFileSystemFreeSize] unsignedLongLongValue] < 2000000000) {
+            *status=STEM_STORAGE;
+            return nil;
+        }
         NSString *archive = [dir stringByAppendingPathComponent:@"model.zip"];
         *status = STEM_DOWNLOAD;
         if (!progress(ctx, STEM_FETCHING) ||
-            !run(@"/usr/bin/curl", @[@"-q", @"-fsSL", @"--proto", @"=https", @"--max-time", @"180",
-               @"--max-filesize", @"79076899", @"-o", archive, modelURL]) || !verified(archive)) return nil;
+            !run(@"/usr/bin/curl", @[@"-q", @"-fsSL", @"--proto", @"=https", @"--max-time", ft?@"600":@"180",
+               @"--max-filesize", @(size).stringValue, @"-o", archive, ft?ftURL:modelURL]) ||
+            !verified(archive,size,ft?ftDigest:digest)) return nil;
         *status = STEM_MODEL;
         if (!progress(ctx, STEM_STARTING) || !run(@"/usr/bin/unzip", @[@"-q",archive,@"-d",dir])) return nil;
-        NSString *package = [dir stringByAppendingPathComponent:@"creative_apps/DemucsDemo/DemucsDemo/HTDemucs_SourceSeparation_F32.mlpackage"];
+        [fm removeItemAtPath:archive error:nil];
+        NSString *package = [dir stringByAppendingPathComponent:ft ? @"htdemucs_ft_fused.mlpackage" :
+                            @"creative_apps/DemucsDemo/DemucsDemo/HTDemucs_SourceSeparation_F32.mlpackage"];
         NSURL *compiled = [MLModel compileModelAtURL:[NSURL fileURLWithPath:package] error:nil];
         if (!compiled) return nil;
         if (![fm moveItemAtURL:compiled toURL:[NSURL fileURLWithPath:target] error:nil])
@@ -68,7 +95,7 @@ static MLModel *prepare(StemProgress progress, void *ctx, int *status) {
 // STFT planes (real L, imaginary L, real R, imaginary R) and the waveform.
 enum { N=343980, Frames=374400, Overlap=48000, FFT=4096, Bins=2048, Hops=336, Hop=1024 };
 typedef struct {
-    float window[FFT], re[FFT], im[FFT], signal[N];
+    float window[FFT], re[FFT], im[FFT], signal[N], source[4][N];
     FFTSetup fft;
 } Scratch;
 
@@ -122,57 +149,98 @@ static BOOL validOutput(MLMultiArray *a, NSArray *shape) {
     return [a.shape isEqual:shape] && a.dataType==MLMultiArrayDataTypeFloat16 && a.strides.lastObject.intValue==1;
 }
 
-static int segment(MLModel *model, Scratch *s, const float *pcm, int count, float **parts, uint64_t start) {
+// High Quality uses a time-shift ensemble. Slide the input, align both
+// predictions back to the original sample clock and average after crossfading.
+// The two passes share one set of track-sized outputs.
+static int segment(MLModel *model, Scratch *s, const float *pcm, uint64_t frames,
+                   float **parts, int64_t start, int quality, int pass) {
+    BOOL ft=quality==STEM_FINE_TUNED;
+    int overlap=quality==STEM_STANDARD ? Overlap : Frames/4;
+    int skip=(int)MAX(0,-start);
+    int count=(int)MIN((int64_t)frames-start,Frames);
+    int64_t first=start+skip;
     MLMultiArray *wave=[[MLMultiArray alloc] initWithShape:@[@1,@2,@(N)] dataType:MLMultiArrayDataTypeFloat16 error:nil];
     MLMultiArray *freq=[[MLMultiArray alloc] initWithShape:@[@1,@4,@(Bins),@(Hops)] dataType:MLMultiArrayDataTypeFloat16 error:nil];
     if (!wave || !freq) return STEM_MEMORY;
     for (int ch=0; ch<2; ch++) {
         __fp16 *w=(__fp16 *)wave.dataPointer+ch*N;
         for (int i=0; i<N; i++) {
-            double at=i*(160.0/147.0);
-            s->signal[i]=at<count ? interpolate(pcm+ch,2,count,at) : 0;
+            double at=i*(160.0/147.0)-skip;
+            // Extend the endpoints by one interpolation tap so padding cannot
+            // attenuate the first or last sample of a shifted segment.
+            s->signal[i]=at>-1 && at<count-skip+1 ? interpolate(pcm+2*first+ch,2,count-skip,MAX(at,0)) : 0;
             w[i]=s->signal[i];
         }
         spectrum(s,(__fp16 *)freq.dataPointer+ch*2*Bins*Hops);
     }
-    id features=[[MLDictionaryFeatureProvider alloc] initWithDictionary:@{@"spectral_magnitude":freq,@"audio_waveform":wave} error:nil];
+    NSDictionary *inputs=ft ? @{@"z_cac":freq,@"mix":wave} : @{@"spectral_magnitude":freq,@"audio_waveform":wave};
+    id features=[[MLDictionaryFeatureProvider alloc] initWithDictionary:inputs error:nil];
     id<MLFeatureProvider> result=[model predictionFromFeatures:features error:nil];
-    MLMultiArray *t=[result featureValueForName:@"time_output"].multiArrayValue;
-    MLMultiArray *f=[result featureValueForName:@"freq_output"].multiArrayValue;
-    if (!validOutput(t,@[@1,@8,@(N)]) || !validOutput(f,@[@1,@16,@(Bins),@(Hops)])) return STEM_MODEL;
-    // The remaining instruments (Melody) are the exact residual of the mix.
-    const int source[]={3,1,0}; // Vocal, Bass, Drums
-    for (int p=0; p<3; p++) for (int ch=0; ch<2; ch++) {
-        int lane=source[p]*2+ch;
-        reconstruct(s,(__fp16 *)f.dataPointer+lane*2*f.strides[1].intValue,
-                    f.strides[1].intValue,f.strides[2].intValue,(__fp16 *)t.dataPointer+lane*t.strides[1].intValue);
-        float *out=parts[p]+start*2+ch;
-        for (int i=0; i<count; i++) {
-            float x=interpolate(s->signal,1,N,i*(147.0/160.0));
-            if (!isfinite(x) || fabsf(x)>16) return STEM_MODEL;
-            float weight=start && i<Overlap ? (float)i/Overlap : 1;
-            out[2*i]=weight*x+(1-weight)*out[2*i];
+    MLMultiArray *t=[result featureValueForName:ft?@"time_out":@"time_output"].multiArrayValue;
+    MLMultiArray *f=[result featureValueForName:ft?@"zout_cac":@"freq_output"].multiArrayValue;
+    if (!validOutput(t,ft?@[@1,@4,@2,@(N)]:@[@1,@8,@(N)]) ||
+        !validOutput(f,ft?@[@1,@4,@4,@(Bins),@(Hops)]:@[@1,@16,@(Bins),@(Hops)])) return STEM_MODEL;
+    int d=ft?2:1;
+    const int source[]={3,1,0,2}; // Vocal, Bass, Drums, Other
+    for (int ch=0; ch<2; ch++) {
+        for (int p=0; p<(quality==STEM_STANDARD?3:4); p++) {
+            int lane=source[p]*2+ch;
+            int ti=ft ? source[p]*t.strides[1].intValue+ch*t.strides[2].intValue : lane*t.strides[1].intValue;
+            int fi=ft ? source[p]*f.strides[1].intValue+2*ch*f.strides[2].intValue : lane*2*f.strides[1].intValue;
+            reconstruct(s,(__fp16 *)f.dataPointer+fi,f.strides[d].intValue,
+                        f.strides[d+1].intValue,(__fp16 *)t.dataPointer+ti);
+            memcpy(s->source[p],s->signal,sizeof s->signal);
+        }
+        for (int i=skip; i<count; i++) {
+            double at=i*(147.0/160.0);
+            size_t frame=2*(start+i)+ch;
+            float weight=1;
+            if (start>0 && i<overlap) weight=(float)i/overlap;
+            if (start+count<(int64_t)frames && i>=Frames-overlap) weight=(float)(Frames-i)/overlap;
+            if (quality==STEM_ENHANCED) weight*=.5f;
+            // Project the four estimates onto the input mix. Distributing
+            // residual error equally avoids dumping all leakage into Melody.
+            float x[4],error=pcm[frame];
+            for (int p=0; p<(quality==STEM_STANDARD?3:4); p++) {
+                x[p]=interpolate(s->source[p],1,N,at);
+                if (!isfinite(x[p]) || fabsf(x[p])>16) return STEM_MODEL;
+                error-=x[p];
+            }
+            for(int p=0; p<3; p++) {
+                if (quality!=STEM_STANDARD) x[p]+=.25f*error;
+                if (!pass && (start<=0 || i>=overlap)) parts[p][frame]=0;
+                parts[p][frame]+=weight*x[p];
+            }
         }
     }
     return 100;
 }
 
-int dj_separate_pcm(const float *pcm, uint64_t frames, float **parts, StemProgress progress, void *ctx) {
+int dj_separate_pcm(const float *pcm, uint64_t frames, float **parts, StemProgress progress, void *ctx, int quality) {
     @autoreleasepool {
+        if (!frames || frames>48000*60*8) return STEM_LENGTH;
+        if ((unsigned)quality>STEM_FINE_TUNED ||
+            (quality==STEM_FINE_TUNED && !dj_stem_ft_supported())) return STEM_UNSUPPORTED;
         if (@available(macOS 13.0, *)) {
             int status=STEM_MODEL;
-            MLModel *model=prepare(progress,ctx,&status);
+            MLModel *model=prepare(progress,ctx,&status,quality==STEM_FINE_TUNED);
             if (!model) return status;
             Scratch *s=malloc(sizeof *s);
             if (!s) return STEM_MEMORY;
             s->fft=vDSP_create_fftsetup(12,kFFTRadix2);
             if (!s->fft) {free(s);return STEM_MEMORY;}
             vDSP_hann_window(s->window,FFT,vDSP_HANN_DENORM);
-            for (uint64_t start=0; start<frames; start+=Frames-Overlap) @autoreleasepool {
-                if (!progress(ctx,1+start*98/frames)) {status=0;break;}
-                int count=(int)MIN(frames-start,Frames);
-                status=segment(model,s,pcm+2*start,count,parts,start);
-                if (status!=100 || start+count==frames) break;
+            int stride=Frames-(quality==STEM_STANDARD ? Overlap : Frames/4);
+            int passes=quality==STEM_ENHANCED ? 2 : 1;
+            for (int pass=0; pass<passes; pass++) {
+                // A 290 ms shift changes both the convolution phase and STFT alignment.
+                for (int64_t start=pass ? -13920 : 0; start<(int64_t)frames; start+=stride) @autoreleasepool {
+                    int percent=1+(int)((pass*frames+MAX(start,0))*98/(passes*frames));
+                    if (!progress(ctx,percent)) {status=0;break;}
+                    status=segment(model,s,pcm,frames,parts,start,quality,pass);
+                    if (status!=100 || start+Frames>=(int64_t)frames) break;
+                }
+                if (status!=100) break;
             }
             vDSP_destroy_fftsetup(s->fft);
             free(s);
@@ -184,30 +252,36 @@ int dj_separate_pcm(const float *pcm, uint64_t frames, float **parts, StemProgre
 
 // Only completed, local tracks reach this cache. The model revision is part of
 // the path. A renamed file hits the cache, while replaced content misses it.
-static NSString *stemCachePath(const float *pcm,uint64_t frames) {
+static NSString *stemCachePath(const float *pcm,uint64_t frames,int quality) {
     NSString *home=@(getenv("HOME"));
     NSString *dir=[home stringByAppendingPathComponent:@"Library/Caches/Sanguine/Stems-f87aea86"];
     unsigned char hash[CC_SHA256_DIGEST_LENGTH];
-    CC_SHA256(pcm,(CC_LONG)(frames*2*sizeof(float)),hash);
+    CC_SHA256_CTX context;
+    CC_SHA256_Init(&context);
+    // All modes share the same size budget. Preserve legacy Standard keys.
+    if (quality==STEM_ENHANCED) CC_SHA256_Update(&context,"shift-v1",8);
+    if (quality==STEM_FINE_TUNED) CC_SHA256_Update(&context,"edecbac3",8);
+    CC_SHA256_Update(&context,pcm,(CC_LONG)(frames*2*sizeof(float)));
+    CC_SHA256_Final(hash,&context);
     NSMutableString *hex=[NSMutableString string];
     for(int i=0;i<sizeof hash;i++) [hex appendFormat:@"%02x",hash[i]];
     return [dir stringByAppendingPathComponent:[hex stringByAppendingPathExtension:@"stems"]];
 }
 
-int dj_stem_cache_exists(const float *pcm,uint64_t frames) {
+int dj_stem_cache_exists(const float *pcm,uint64_t frames, int quality) {
     @autoreleasepool {
         if (!frames || frames>48000*60*8) return 0;
         NSString *cache=[@(getenv("HOME")) stringByAppendingPathComponent:@"Library/Caches/Sanguine/Stems-f87aea86"];
         NSFileManager *fm=NSFileManager.defaultManager;
-        return [fm fileExistsAtPath:cache] && [fm fileExistsAtPath:stemCachePath(pcm,frames)];
+        return [fm fileExistsAtPath:cache] && [fm fileExistsAtPath:stemCachePath(pcm,frames,quality)];
     }
 }
 
-int dj_stem_cache_load(const float *pcm,uint64_t frames,float **parts) {
+int dj_stem_cache_load(const float *pcm,uint64_t frames,float **parts,int quality) {
     @autoreleasepool {
         if (!frames || frames>48000*60*8) return 0;
         NSFileManager *fm=NSFileManager.defaultManager;
-        NSString *file=stemCachePath(pcm,frames);
+        NSString *file=stemCachePath(pcm,frames,quality);
         size_t bytes=frames*2*sizeof(float);
         const size_t size=3*bytes+CC_SHA256_DIGEST_LENGTH;
         if ([fm attributesOfItemAtPath:file error:nil].fileSize!=size) return 0;
@@ -227,12 +301,27 @@ int dj_stem_cache_load(const float *pcm,uint64_t frames,float **parts) {
     }
 }
 
+static BOOL hasSpace(NSString *dir,uint64_t bytes) {
+#ifdef SANGUINE_TEST_STEM_CACHE
+    const uint64_t reserve=64ULL*1024*1024; // isolated short PCM fixtures
+#else
+    const uint64_t reserve=1024ULL*1024*1024;
+#endif
+    NSDictionary *volume=[NSFileManager.defaultManager attributesOfFileSystemForPath:dir error:nil];
+    uint64_t available=[volume[NSFileSystemFreeSize] unsignedLongLongValue];
+    return available>=reserve+bytes;
+}
+
+int dj_stem_cache_has_space(uint64_t frames) {
+    @autoreleasepool {
+        return hasSpace(@(getenv("HOME")),frames*6*sizeof(float)+CC_SHA256_DIGEST_LENGTH);
+    }
+}
+
 static BOOL makeRoom(NSString *dir,uint64_t bytes) {
     NSFileManager *fm=NSFileManager.defaultManager;
-    const uint64_t limit=2ULL*1024*1024*1024, reserve=1024ULL*1024*1024;
-    NSDictionary *volume=[fm attributesOfFileSystemForPath:dir error:nil];
-    uint64_t available=[volume[NSFileSystemFreeSize] unsignedLongLongValue];
-    if (available<reserve+bytes) return NO;
+    const uint64_t limit=2ULL*1024*1024*1024;
+    if (!hasSpace(dir,bytes)) return NO;
     uint64_t total=0;
     NSMutableArray *entries=[NSMutableArray array];
     for(NSString *name in [fm contentsOfDirectoryAtPath:dir error:nil]) {
@@ -251,11 +340,11 @@ static BOOL makeRoom(NSString *dir,uint64_t bytes) {
     return total+bytes<=limit;
 }
 
-int dj_stem_cache_save(const float *pcm,uint64_t frames,float **parts) {
+int dj_stem_cache_save(const float *pcm,uint64_t frames,float **parts,int quality) {
     @autoreleasepool {
         if (!frames || frames>48000*60*8) return 0;
         NSFileManager *fm=NSFileManager.defaultManager;
-        NSString *file=stemCachePath(pcm,frames);
+        NSString *file=stemCachePath(pcm,frames,quality);
         NSString *dir=file.stringByDeletingLastPathComponent;
         size_t bytes=frames*2*sizeof(float);
         if (![fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil] ||

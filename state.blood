@@ -89,28 +89,9 @@ pub struct PadUi {
     pub press_ticks: u8 = 0
 }
 
-pub struct YtTrack {
-    pub index: i32
-    pub id: str
-    pub title: str
-    pub channel: str
-    pub url: str
-    pub dur_sec: f32
-}
-
 pub struct MiSound {
     pub index: i32
     pub name: str
-}
-
-pub struct SpotifyTrack {
-    pub index: i32
-    pub title: str
-    pub artist: str
-    pub album: str
-    pub local_path: str
-    pub uri: str
-    pub dur_sec: f32
 }
 
 pub enum Msg {
@@ -206,6 +187,12 @@ pub enum Msg {
 
     // Track Selection, Keyboard Nav, Double-Click & Drag-and-Drop
     SelectRow { row_id: i32 }
+    MultiRow { row: i32, range: bool }
+    RowMenu { row: i32, tempo: bool }
+    ListOpen { index: i32 }
+    ListManage { index: i32 }
+    RetrySync
+    Page { step: i32 }
     StepSelectedRow { dir: i32 }
     LoadSelectedToDeck { deck: i32, force: bool }
     DoubleClickLibTrack { lib_idx: i32, force: bool }
@@ -291,6 +278,21 @@ pub struct AppState {
     pub sort_col: i32 = 0 // 0=crate order, 1=title, 2=artist, 3=bpm, 4=key, 5=genre/match, 6=time
     pub sort_asc: bool = true
     pub selected_row: i32 = -1
+    pub multi: Vec<i32> = []
+    pub anchor: i32 = -1
+    pub lists: Vec<Playlist> = []
+    pub list_gen: u64 = 0
+    pub active_list: i32 = -1
+    pub list_rows: Vec<TrackInfo> = []
+    pub list_targets: Vec<ui.Rect> = []
+    pub sidebar_clip: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    pub table_clip: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    pub table_y: f32 = 0.0
+    pub page: i32 = 0
+    pub sync_done: i32 = 0
+    pub sync_total: i32 = 0
+    pub sync_failed: i32 = 0
+    pub sync_visible_until: u64 = 0
     pub dragging: Option<DragTrack> = Option.None
 
     // Precision Drag Anchors
@@ -329,7 +331,7 @@ pub struct AppState {
     pub clock_str: str = ""
     pub wave_zoom: f32 = 1.6
 
-    pub active_tab: BrowseTab = BrowseTab.Softtseek
+    pub active_tab: BrowseTab = BrowseTab.All
     pub suggest_ref_deck: i32 = 0
     pub suggest_manual_ref: bool = false
     pub search_field: ui.TextField = ui.TextField {}
@@ -344,14 +346,14 @@ pub struct AppState {
     pub last_lib_gen: u64 = 0
     pub last_sugg_sig: str = ""
 
-    pub yt_results: Vec<YtTrack> = []
+    pub yt_results: Vec<TrackInfo> = []
     pub yt_searching: bool = false
     pub yt_status: str = "Type to search YouTube or paste URL"
     pub last_yt_count: i32 = -1
     pub last_yt_gen: u64 = 0
     pub yt_debounce_ticks: u8 = 0u8
 
-    pub spotify_tracks: Vec<SpotifyTrack> = []
+    pub spotify_tracks: Vec<TrackInfo> = []
     pub spotify_syncing: bool = false
     pub spotify_status: str = "Checking Spotify / SoFTTSeek sync..."
     pub spotify_playlist: str = "Spotify Sync"
@@ -376,7 +378,7 @@ pub struct AppState {
     pub shot_taken: bool = false
 
     // OTA Beta Auto-Updater State
-    pub app_version: str = "0.5.1"
+    pub app_version: str = "0.6.0"
     pub ota_state: i32 = 0
     pub ota_latest_ver: str = ""
     pub ota_status: str = ""
@@ -469,6 +471,20 @@ pub fn strong_suggestion_count(s: AppState) -> u64 {
 // Shared visible-row list so ↑ / ↓ keyboard navigation strictly follows current filter/tab/sort!
 pub fn visible_track_indices(s: AppState) -> Vec<i32> {
     let out: Vec<i32> = []
+    if s.active_tab == BrowseTab.YouTube {
+        for i in 0..s.yt_results.len() { out.push(s.yt_results[i].index) }
+        return out
+    }
+    if s.active_tab == BrowseTab.Spotify {
+        for i in 0..s.spotify_tracks.len() { out.push(s.spotify_tracks[i].index) }
+        return out
+    }
+    if s.active_list >= 0 {
+        for i in 0..s.list_rows.len() {
+            if row_matches(s, s.list_rows[i]) { out.push(s.list_rows[i].index) }
+        }
+        return out
+    }
     let q = s.search_field.value.trim()
     if s.active_tab == BrowseTab.Suggestions {
         for i in 0..s.suggestions.len() {
@@ -764,12 +780,13 @@ pub fn poll_engine(mut s: AppState) needs { DjNative } {
     }
 
     // The worker publishes the complete row set before clearing the search flag.
+    let lists_changed = DjNative.dj_lists_gen() != s.list_gen
     let ysrch = DjNative.dj_yt_searching() != 0
     let ygen = DjNative.dj_yt_gen()
-    if !ysrch && (ygen != s.last_yt_gen || s.yt_searching) {
+    if !ysrch && (lists_changed || ygen != s.last_yt_gen || s.yt_searching) {
         if ygen != s.last_yt_gen && s.active_tab == BrowseTab.YouTube {
-            s.selected_row = -1
-            s.dragging = Option.None
+            clear_rows(mut s)
+            s.page = 0
         }
         s.last_yt_gen = ygen
         s.yt_searching = ysrch
@@ -780,27 +797,32 @@ pub fn poll_engine(mut s: AppState) needs { DjNative } {
         }
         let ycnt = DjNative.dj_yt_count()
         s.last_yt_count = ycnt
-        let ylist: Vec<YtTrack> = Vec.with_capacity(ycnt.to_u64())
+        let ylist: Vec<TrackInfo> = Vec.with_capacity(ycnt.to_u64())
         for i in 0..ycnt {
-            ylist.push(YtTrack {
-                index: i,
-                id: c_str_buf_256 { mut buf => DjNative.dj_yt_id(i, mut buf) },
+            let row = TrackInfo {
+                index: 10000 + i, kind: 1, source: 2, path: "", genre: "YouTube", bpm: 0.0, cam_num: 0, cam_maj: 0,
+                video_id: c_str_buf_256 { mut buf => DjNative.dj_yt_id(i, mut buf) },
                 title: c_str_buf_256 { mut buf => DjNative.dj_yt_title(i, mut buf) },
-                channel: c_str_buf_256 { mut buf => DjNative.dj_yt_channel(i, mut buf) },
-                url: c_str_buf_512 { mut buf => DjNative.dj_yt_url(i, mut buf) },
-                dur_sec: DjNative.dj_yt_dur(i),
-            })
+                artist: c_str_buf_256 { mut buf => DjNative.dj_yt_channel(i, mut buf) },
+                uri: c_str_buf_512 { mut buf => DjNative.dj_yt_url(i, mut buf) },
+                duration_sec: DjNative.dj_yt_dur(i),
+            }
+            apply_attrs(mut row)
+            ylist.push(move row)
         }
         s.yt_results = ylist
     }
 
     let sp_gen = DjNative.dj_spotify_gen()
     let sp_sync = DjNative.dj_spotify_syncing() != 0
-    if sp_gen != s.last_spotify_gen || sp_sync != s.spotify_syncing {
-        if sp_gen != s.last_spotify_gen && s.active_tab == BrowseTab.Spotify {
-            s.selected_row = -1
-            s.dragging = Option.None
-        }
+    s.sync_total = DjNative.dj_spotify_total()
+    s.sync_done = DjNative.dj_spotify_done()
+    s.sync_failed = DjNative.dj_spotify_failed()
+    if !sp_sync && s.spotify_syncing {
+        s.sync_visible_until = s.tick_count + 480
+        if s.status_banner.starts_with("Syncing ") { s.status_banner = c_str_buf_256 { mut buf => DjNative.dj_spotify_status(mut buf) } }
+    }
+    if lists_changed || sp_gen != s.last_spotify_gen || sp_sync != s.spotify_syncing {
         s.last_spotify_gen = sp_gen
         s.spotify_syncing = sp_sync
         let sps = c_str_buf_256 { mut buf => DjNative.dj_spotify_status(mut buf) }
@@ -808,17 +830,25 @@ pub fn poll_engine(mut s: AppState) needs { DjNative } {
         let spp = c_str_buf_256 { mut buf => DjNative.dj_spotify_playlist_name(mut buf) }
         if !spp.is_empty() { s.spotify_playlist = spp }
         let sp_cnt = DjNative.dj_spotify_count()
-        let slist: Vec<SpotifyTrack> = Vec.with_capacity(sp_cnt.to_u64())
+        let slist: Vec<TrackInfo> = Vec.with_capacity(sp_cnt.to_u64())
         for i in 0..sp_cnt {
-            slist.push(SpotifyTrack {
-                index: i,
+            let row = TrackInfo {
+                index: 20000 + i, kind: 2, source: 3,
                 title: c_str_buf_256 { mut buf => DjNative.dj_spotify_title(i, mut buf) },
                 artist: c_str_buf_256 { mut buf => DjNative.dj_spotify_artist(i, mut buf) },
-                album: c_str_buf_256 { mut buf => DjNative.dj_spotify_album(i, mut buf) },
-                local_path: c_str_buf_512 { mut buf => DjNative.dj_spotify_local_path(i, mut buf) },
+                genre: c_str_buf_256 { mut buf => DjNative.dj_spotify_genre(i, mut buf) },
+                path: c_str_buf_512 { mut buf => DjNative.dj_spotify_local_path(i, mut buf) },
                 uri: c_str_buf_256 { mut buf => DjNative.dj_spotify_uri(i, mut buf) },
-                dur_sec: DjNative.dj_spotify_dur(i),
-            })
+                duration_sec: DjNative.dj_spotify_dur(i),
+                bpm: DjNative.dj_spotify_bpm(i), cam_num: 0, cam_maj: 0,
+            }
+            read_key(mut row, c_str_buf_256 { mut buf => DjNative.dj_spotify_key(i, mut buf) })
+            apply_attrs(mut row)
+            slist.push(move row)
+        }
+        if s.active_tab == BrowseTab.Spotify && !same_rows(s.spotify_tracks, slist) {
+            clear_rows(mut s)
+            s.page = 0
         }
         s.spotify_tracks = slist
     }
@@ -872,11 +902,12 @@ pub fn poll_engine(mut s: AppState) needs { DjNative } {
     s.lib_scanning = DjNative.dj_lib_scanning() != 0
     let lgen = DjNative.dj_lib_gen()
     let cnt = DjNative.dj_lib_count()
-    if lgen != s.last_lib_gen || cnt.to_u64() != s.tracks.len() || (s.tick_count % 180 == 1) {
+    let local_changed = lgen != s.last_lib_gen || cnt.to_u64() != s.tracks.len()
+    if lists_changed || local_changed || s.tick_count == 1 {
         let prev_len = s.tracks.len()
         let items: Vec<TrackInfo> = Vec.with_capacity(cnt.to_u64())
         for i in 0..cnt {
-            items.push(TrackInfo {
+            let row = TrackInfo {
                 index: i,
                 title: c_str_buf_256 { mut buf => DjNative.dj_lib_title(i, mut buf) },
                 artist: c_str_buf_256 { mut buf => DjNative.dj_lib_artist(i, mut buf) },
@@ -887,7 +918,9 @@ pub fn poll_engine(mut s: AppState) needs { DjNative } {
                 bpm: DjNative.dj_lib_bpm(i),
                 cam_num: DjNative.dj_lib_cam_num(i),
                 cam_maj: DjNative.dj_lib_cam_maj(i),
-            })
+            }
+            apply_attrs(mut row)
+            items.push(move row)
         }
         // Library indices shift when a watched file disappears.
         if s.selected_row >= 0 && s.selected_row < 10000 {
@@ -899,11 +932,15 @@ pub fn poll_engine(mut s: AppState) needs { DjNative } {
                     break
                 }
             }
-            if !unchanged { s.selected_row = -1 }
+            if !unchanged { clear_rows(mut s) }
+            if s.multi.len() > 0 && local_changed {
+                for j in 0..s.tracks.len() {
+                    let t = s.tracks[j]
+                    if (t.index.to_u64() >= items.len() || t.path != items[t.index.to_u64()].path) && s.multi.contains(t.index) { clear_rows(mut s); break }
+                }
+            }
         }
-        if s.dragging is .Some(drag) {
-            if drag.source_kind == 0 && lgen != s.last_lib_gen { s.dragging = Option.None }
-        }
+        if s.active_list < 0 && s.page > 0 && s.active_tab != BrowseTab.Spotify && s.active_tab != BrowseTab.YouTube && items.len() <= (s.page * PAGE_SIZE).to_u64() { s.page = 0 }
         s.last_lib_gen = lgen
         s.tracks = items
         apply_track_sort(mut s)
@@ -912,6 +949,9 @@ pub fn poll_engine(mut s: AppState) needs { DjNative } {
             s.status_banner = "SoFTTSeek instant sync: +${added} new track(s) detected"
         }
     }
+    if lists_changed { refresh_lists(mut s) }
+    else if local_changed && s.active_list >= 0 { read_list(mut s) }
+
 
     if slow_poll {
         s.softtseek_status = DjNative.dj_softtseek_status()
@@ -920,8 +960,9 @@ pub fn poll_engine(mut s: AppState) needs { DjNative } {
         let clk = c_str_buf_256 { mut buf => DjNative.dj_clock_hhmm(mut buf) }
         if !clk.is_empty() { s.clock_str = clk }
 
-        // Silent background OTA check 5s after startup
-        if !s.ota_auto_checked && s.tick_count > 600 {
+        // Check on launch and periodically through long sessions. Leave a
+        // pending offer visible until the user acts on it.
+        if (!s.ota_auto_checked && s.tick_count > 120) || (s.tick_count % 108000 == 1 && s.tick_count > 1 && (s.ota_state <= 0 || s.ota_state == 5)) {
             s.ota_auto_checked = true
             let ver = c_str_buf_256 { mut buf => DjNative.dj_app_version(mut buf) }
             if !ver.is_empty() { s.app_version = ver }
@@ -937,7 +978,7 @@ pub fn poll_engine(mut s: AppState) needs { DjNative } {
             s.status_banner = s.ota_status.clone()
         }
         if s.ota_state == 2 && prev_ota != 2 {
-            s.status_banner = "Beta update v${s.ota_latest_ver} available — click ↑ v${s.ota_latest_ver} in top bar to install"
+            s.status_banner = "Beta update v${s.ota_latest_ver} available — click ↑ v${s.ota_latest_ver} to install"
         }
 
         s.mi_searching = DjNative.dj_mi_searching() != 0
@@ -986,6 +1027,13 @@ priv fn load_lib_into_deck(mut s: AppState, deck: i32, lib_idx: i32, force: bool
         s.status_banner = "Deck ${dn} is LOCKED while playing — hold Shift or unlock in footer"
         return
     }
+    if lib_idx >= LIST_BASE {
+        let idx = (lib_idx - LIST_BASE).to_u64()
+        if idx < s.list_rows.len() { load_saved(mut s, deck, s.list_rows[idx]) }
+        return
+    }
+    if lib_idx >= 20000 { load_spotify_into_deck(mut s, deck, lib_idx - 20000, force); return }
+    if lib_idx >= 10000 { load_yt_into_deck(mut s, deck, lib_idx - 10000, force); return }
     for i in 0..s.tracks.len() {
         if s.tracks[i].index == lib_idx {
             let t = s.tracks[i]
@@ -1007,7 +1055,7 @@ priv fn load_yt_into_deck(mut s: AppState, deck: i32, yt_idx: i32, force: bool) 
     let idx = yt_idx.to_u64()
     if idx < s.yt_results.len() {
         let y = s.yt_results[idx]
-        engine_load_youtube(deck, y.url, y.id, y.title, y.channel)
+        engine_load_youtube(deck, y.uri, y.video_id, y.title, y.artist)
         let dn = deck + 1
         s.status_banner = "YouTube → Deck ${dn} · ${y.title}"
     }
@@ -1022,9 +1070,7 @@ priv fn load_spotify_into_deck(mut s: AppState, deck: i32, sp_idx: i32, force: b
     let idx = sp_idx.to_u64()
     if idx < s.spotify_tracks.len() {
         let t = s.spotify_tracks[idx]
-        DjNative.dj_deck_load_spotify(deck, sp_idx)
-        let dn = deck + 1
-        s.status_banner = "Loading Spotify '${t.title}' → Deck ${dn}..."
+        load_saved(mut s, deck, t)
     }
 }
 
@@ -1130,6 +1176,7 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
             if h > 100.0 { s.win_h = h }
         }
         Msg.SelectTab { tab } => {
+            leave_list(mut s)
             s.all_selected = false
             s.selected_row = -1
             s.active_tab = tab
@@ -1146,7 +1193,7 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
         }
         Msg.SelectViewMode { mode } => {
             s.library_large = false
-            if mode == ViewMode.Soundboard { s.selected_row = -1 }
+            if mode == ViewMode.Soundboard { leave_list(mut s) }
             s.view_mode = mode
             if mode == ViewMode.Soundboard {
                 s.active_tab = BrowseTab.Soundboard
@@ -1155,6 +1202,7 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
             }
         }
         Msg.SetGenreFilter { genre } => {
+            leave_list(mut s)
             s.all_selected = false
             s.genre_filter = genre
             if s.active_tab == BrowseTab.Soundboard || s.active_tab == BrowseTab.YouTube || s.active_tab == BrowseTab.Spotify || s.active_tab == BrowseTab.Suggestions {
@@ -1163,6 +1211,7 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
             }
         }
         Msg.SetHarmonicFilter { deck } => {
+            leave_list(mut s)
             if s.active_tab == BrowseTab.Suggestions {
                 s.suggest_ref_deck = deck
                 s.suggest_manual_ref = true
@@ -1205,6 +1254,8 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
             if deck % 2 == 0 { s.edit_grid_a = !s.edit_grid_a } else { s.edit_grid_b = !s.edit_grid_b }
         }
         Msg.ClearSearch => {
+            clear_rows(mut s)
+            s.page = 0
             s.search_field.set("")
         }
         Msg.SubmitActiveSearch => {
@@ -1639,52 +1690,35 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
         }
 
         // Selection, Keyboard Nav (strictly visible rows!) & Drag-and-Drop
-        Msg.SelectRow { row_id } => { s.selected_row = row_id; s.all_selected = false; s.crate_focus = false }
+        Msg.SelectRow { row_id } => { s.dragging = Option.None; select_one(mut s, row_id) }
+        Msg.MultiRow { row, range } => multi_select(mut s, row, range)
+        Msg.RowMenu { row, tempo } => track_menu(mut s, row, tempo)
+        Msg.ListOpen { index } => open_list(mut s, index)
+        Msg.ListManage { index } => manage_list(mut s, index)
+        Msg.RetrySync => { if !s.spotify_syncing { DjNative.dj_spotify_retry() } }
+        Msg.Page { step } => {
+            let next = s.page + step
+            if next >= 0 && (next * PAGE_SIZE).to_u64() < visible_track_indices(s).len() { s.page = next }
+        }
         Msg.StepSelectedRow { dir } => {
-            s.all_selected = false
             if s.active_tab == BrowseTab.Soundboard { return }
-            if s.active_tab == BrowseTab.YouTube {
-                let n = s.yt_results.len()
-                if n > 0 {
-                    let cur_i: i64 = if s.selected_row >= 10000 && s.selected_row < 20000 { (s.selected_row - 10000).to_i64() } else { -1 }
-                    let nxt = cur_i + dir.to_i64()
-                    let cl = if nxt < 0 { 0 } else if nxt >= n.to_i64() { n.to_i64() - 1 } else { nxt }
-                    s.selected_row = 10000 + cl.to_i32()
-                }
-            } else if s.active_tab == BrowseTab.Spotify {
-                let n = s.spotify_tracks.len()
-                if n > 0 {
-                    let cur_i: i64 = if s.selected_row >= 20000 { (s.selected_row - 20000).to_i64() } else { -1 }
-                    let nxt = cur_i + dir.to_i64()
-                    let cl = if nxt < 0 { 0 } else if nxt >= n.to_i64() { n.to_i64() - 1 } else { nxt }
-                    s.selected_row = 20000 + cl.to_i32()
-                }
-            } else {
-                let vis = visible_track_indices(s)
-                if vis.len() > 0 {
-                    let cur_pos: i64 = -1
-                    for i in 0..vis.len() {
-                        if vis[i] == s.selected_row { cur_pos = i.to_i64(); break }
-                    }
-                    let nxt = cur_pos + dir.to_i64()
-                    let cl = if nxt < 0 { 0 } else if nxt >= vis.len().to_i64() { vis.len().to_i64() - 1 } else { nxt }
-                    s.selected_row = vis[cl.to_u64()]
-                }
+            let vis = visible_track_indices(s)
+            if vis.len() > 0 {
+                let cur: i32 = -1
+                for i in 0..vis.len() { if vis[i] == s.selected_row { cur = i.to_i32(); break } }
+                let nxt = cur + dir
+                let pos = if nxt < 0 { 0 } else if nxt >= vis.len().to_i32() { vis.len().to_i32()-1 } else { nxt }
+                s.page = pos / PAGE_SIZE
+                select_one(mut s, vis[pos.to_u64()])
             }
         }
         Msg.LoadSelectedToDeck { deck, force } => {
             if !selection_visible(s) {
-                s.selected_row = -1
+                clear_rows(mut s)
                 s.status_banner = "Select a visible track first"
                 return
             }
-            if s.selected_row >= 20000 {
-                load_spotify_into_deck(mut s, deck, s.selected_row - 20000, force)
-            } else if s.selected_row >= 10000 {
-                load_yt_into_deck(mut s, deck, s.selected_row - 10000, force)
-            } else if s.selected_row >= 0 {
-                load_lib_into_deck(mut s, deck, s.selected_row, force)
-            }
+            load_lib_into_deck(mut s, deck, s.selected_row, force)
         }
         Msg.DoubleClickLibTrack { lib_idx, force } => {
             let d = pick_idle_deck(s, force)
@@ -1711,6 +1745,7 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
             }
         }
         Msg.TrackDragStart { source_kind, index, title, x, y } => {
+            if !row_selected(s, index) { select_one(mut s, index) }
             let td = hit_test_deck_drop(s, x, y)
             s.dragging = Option.Some(DragTrack { source_kind, index, title, x, y, target_deck: td })
         }
@@ -1728,14 +1763,8 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
             if drag is .Some(d) {
                 let td = hit_test_deck_drop(s, x, y)
                 if td == 0 || td == 1 {
-                    if d.source_kind == 2 {
-                        load_spotify_into_deck(mut s, s.deck_base + td, d.index, force)
-                    } else if d.source_kind == 1 {
-                        load_yt_into_deck(mut s, s.deck_base + td, d.index, force)
-                    } else {
-                        load_lib_into_deck(mut s, s.deck_base + td, d.index, force)
-                    }
-                }
+                    load_lib_into_deck(mut s, s.deck_base + td, d.index, force)
+                } else { finish_drop(mut s, x, y) }
             }
         }
         Msg.TrackDragCancel => { s.dragging = Option.None }
@@ -1743,7 +1772,7 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
         Msg.LoadLibTrack { deck, lib_idx, force } => load_lib_into_deck(mut s, deck, lib_idx, force)
         Msg.LoadYtTrack { deck, yt_idx, force } => load_yt_into_deck(mut s, deck, yt_idx, force)
         Msg.LoadSpotifyTrack { deck, sp_idx, force } => load_spotify_into_deck(mut s, deck, sp_idx, force)
-        Msg.SearchFieldChange { change } => { s.all_selected = false; let _ = s.search_field.apply_change(change) }
+        Msg.SearchFieldChange { change } => { clear_rows(mut s); s.page = 0; let _ = s.search_field.apply_change(change) }
         Msg.YtFieldChange { change } => {
             let prev_q = s.yt_field.value.clone()
             let _ = s.yt_field.apply_change(change)
@@ -1770,6 +1799,10 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
             s.lib_scanning = true
             s.status_banner = "Syncing SoFTTSeek & Local Device folders..."
             DjNative.dj_lib_rescan()
+            if !s.spotify_syncing {
+                s.spotify_syncing = true
+                DjNative.dj_spotify_retry()
+            }
         }
         Msg.ImportLocalFiles => {
             let opts = ui.desktop.OpenFileOptions {

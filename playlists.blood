@@ -1,0 +1,303 @@
+namespace blood_dj
+
+pub const LIST_BASE: i32 = 100000
+pub const PAGE_SIZE: i32 = 160
+
+pub struct Playlist {
+    pub name: str
+    pub count: i32
+}
+
+priv fn read_key(mut t: TrackInfo, key: str) {
+    if key.is_empty() { return }
+    for k in 1..13 {
+        if key == "${k}A" || key == "${k}B" {
+            t.cam_num = k.to_i32()
+            t.cam_maj = if key == "${k}B" { 1 } else { 0 }
+            return
+        }
+    }
+}
+
+priv fn field(n: i32) -> str needs { DjNative } {
+    c_str_buf_512 { mut buf => DjNative.dj_row_field(n, mut buf) }
+}
+
+priv fn apply_attrs(mut t: TrackInfo) needs { DjNative } {
+    if t.ref.is_empty() {
+        t.ref = if !t.path.is_empty() { t.path.clone() } else if !t.uri.is_empty() { t.uri.clone() } else { "song:${t.artist}\n${t.title}" }
+    }
+    provide { std.mem.Arena } {
+        try {
+            let ref = std.ffi.CStr.from_str(t.ref)?
+            let attr = DjNative.dj_track_attrs(ref)
+            if attr > 0 {
+                t.color = attr - 1
+                let title = field(0)
+                if !title.is_empty() { t.title = title; t.artist = field(1); t.genre = field(2) }
+            }
+        } catch { std.Malformed { .. } => () }
+    }
+}
+
+priv fn read_list(mut s: AppState) needs { DjNative } {
+    let list = s.active_list
+    let rows: Vec<TrackInfo> = []
+    for j in 0..DjNative.dj_list_size(list) {
+        let kind = DjNative.dj_list_row(list, j)
+        let t = TrackInfo {
+            index: LIST_BASE + j, kind, source: 4, title: field(0), artist: field(1), genre: field(2),
+            path: field(3), uri: field(4), video_id: field(5), ref: field(7),
+            bpm: DjNative.dj_row_value(0), duration_sec: DjNative.dj_row_value(1), cam_num: 0, cam_maj: 0,
+        }
+        read_key(mut t, field(6))
+        if !t.path.is_empty() {
+            for i in 0..s.tracks.len() {
+                let local = s.tracks[i]
+                if local.path != t.path { continue }
+                if local.bpm > 0.0 { t.bpm = local.bpm }
+                if local.cam_num > 0 { t.cam_num = local.cam_num; t.cam_maj = local.cam_maj }
+                if local.duration_sec > 0.0 { t.duration_sec = local.duration_sec }
+                if t.genre.is_empty() { t.genre = local.genre.clone() }
+                break
+            }
+        }
+        apply_attrs(mut t)
+        rows.push(move t)
+    }
+    if !same_rows(s.list_rows, rows) { clear_rows(mut s) }
+    s.list_rows = rows
+}
+
+priv fn refresh_lists(mut s: AppState) needs { DjNative } {
+    s.list_gen = DjNative.dj_lists_gen()
+    s.lists = []
+    for i in 0..DjNative.dj_lists_count() {
+        s.lists.push(Playlist {
+            name: c_str_buf_256 { mut buf => DjNative.dj_list_name(i, mut buf) },
+            count: DjNative.dj_list_size(i),
+        })
+    }
+    if s.active_list >= s.lists.len().to_i32() { leave_list(mut s) }
+    if s.active_list >= 0 {
+        read_list(mut s)
+        if (s.page * PAGE_SIZE).to_u64() >= s.list_rows.len() { s.page = 0 }
+    }
+}
+
+pub fn clear_rows(mut s: AppState) {
+    s.selected_row = -1
+    s.multi = []
+    s.anchor = -1
+    s.all_selected = false
+    s.dragging = Option.None
+}
+
+pub fn leave_list(mut s: AppState) {
+    clear_rows(mut s)
+    s.page = 0
+    s.active_list = -1
+    s.list_rows = []
+}
+
+priv fn open_list(mut s: AppState, index: i32) needs { DjNative } {
+    leave_list(mut s)
+    s.active_tab = BrowseTab.All
+    if s.view_mode == ViewMode.Soundboard { s.view_mode = ViewMode.Scope }
+    s.genre_filter = ""
+    s.harmonic_filter_deck = -1
+    s.search_field.set("")
+    s.active_list = index
+    DjNative.dj_list_register(index)
+    refresh_lists(mut s)
+}
+
+pub fn row_matches(s: AppState, t: TrackInfo) -> bool {
+    let q = s.search_field.value.trim()
+    q.is_empty() || str_contains_ci(t.title, q) || str_contains_ci(t.artist, q) || str_contains_ci(t.genre, q) || str_contains_ci(camelot_label(t.cam_num, t.cam_maj), q)
+}
+
+pub fn row_selected(s: AppState, id: i32) -> bool {
+    s.all_selected || s.selected_row == id || s.multi.contains(id)
+}
+
+priv fn select_one(mut s: AppState, id: i32) {
+    s.selected_row = id
+    s.anchor = id
+    s.multi = []
+    s.all_selected = false
+    s.crate_focus = false
+}
+
+priv fn multi_select(mut s: AppState, row: i32, range: bool) {
+    let ids = visible_track_indices(s)
+    if !ids.contains(row) { return }
+    let chosen: Vec<i32> = []
+    if range && ids.contains(s.anchor) {
+        let within = false
+        for i in 0..ids.len() {
+            let edge = ids[i] == s.anchor || ids[i] == row
+            if within || edge { chosen.push(ids[i]) }
+            if edge && row != s.anchor { within = !within }
+        }
+        s.selected_row = row
+    } else {
+        for i in 0..ids.len() {
+            if row_selected(s, ids[i]) != (ids[i] == row) { chosen.push(ids[i]) }
+        }
+        s.selected_row = if chosen.is_empty() { -1 } else if chosen.contains(row) { row } else { chosen[chosen.len()-1] }
+        s.anchor = s.selected_row
+    }
+    s.multi = chosen
+    s.all_selected = false
+    s.crate_focus = false
+}
+
+priv fn stage_row(t: TrackInfo) needs { DjNative } {
+    provide { std.mem.Arena } {
+        try {
+            let ref = std.ffi.CStr.from_str(t.ref)?
+            let path = std.ffi.CStr.from_str(t.path)?
+            let uri = std.ffi.CStr.from_str(t.uri)?
+            let id = std.ffi.CStr.from_str(t.video_id)?
+            let title = std.ffi.CStr.from_str(t.title)?
+            let artist = std.ffi.CStr.from_str(t.artist)?
+            let genre = std.ffi.CStr.from_str(t.genre)?
+            let key = std.ffi.CStr.from_str(camelot_label(t.cam_num, t.cam_maj))?
+            DjNative.dj_rows_add(t.kind, t.index - LIST_BASE, ref, path, uri, id, title, artist, genre, key, t.bpm, t.duration_sec)
+        } catch { std.Malformed { .. } => () }
+    }
+}
+
+priv fn stage_rows(s: AppState) needs { DjNative } {
+    DjNative.dj_rows_begin()
+    let ids = visible_track_indices(s)
+    for i in 0..ids.len() {
+        let id = ids[i]
+        if !row_selected(s, id) { continue }
+        if id >= LIST_BASE { stage_row(s.list_rows[(id - LIST_BASE).to_u64()]) }
+        else if id >= 20000 { stage_row(s.spotify_tracks[(id - 20000).to_u64()]) }
+        else if id >= 10000 { stage_row(s.yt_results[(id - 10000).to_u64()]) }
+        else {
+            for j in 0..s.tracks.len() {
+                if s.tracks[j].index == id { stage_row(s.tracks[j]); break }
+            }
+        }
+    }
+}
+
+priv fn track_menu(mut s: AppState, row: i32, tempo: bool) needs { DjNative } {
+    if tempo || !row_selected(s, row) { select_one(mut s, row) }
+    stage_rows(s)
+    let result = DjNative.dj_track_menu(s.active_list, if tempo { 1 } else { 0 })
+    if result >= 100 { open_list(mut s, result - 100) }
+    else if result >= 1 && result <= 4 { load_lib_into_deck(mut s, result - 1, row, false) }
+    else if result == 5 { library_input(mut s, "remove", 1) }
+    else if result == 6 { s.status_banner = "Added to playlist" }
+    else if result == 7 { s.status_banner = "Preparing stems…" }
+    else if result == 8 { clear_rows(mut s); s.status_banner = "Removed from playlist" }
+    else if result == -2 { s.status_banner = "Could not save playlist. Check free space." }
+    else if result == -4 { s.status_banner = "BPM editing requires a matched audio file" }
+    else if result == -5 { s.status_banner = "Stem preparation busy or track unavailable" }
+}
+
+priv fn load_saved(mut s: AppState, deck: i32, t: TrackInfo) needs { DjNative } {
+    if !t.path.is_empty() {
+        engine_load_file(deck, t.path, t.title, t.artist, t.genre)
+        mark_path_played(mut s, t.path)
+    } else if t.kind == 1 && !t.video_id.is_empty() {
+        engine_load_youtube(deck, t.uri, t.video_id, t.title, t.artist)
+    } else if t.kind == 2 {
+        provide { std.mem.Arena } {
+            try {
+                let title = std.ffi.CStr.from_str(t.title)?
+                let artist = std.ffi.CStr.from_str(t.artist)?
+                DjNative.dj_load_spotify_saved(deck, title, artist)
+            } catch { std.Malformed { .. } => () }
+        }
+    } else { s.status_banner = "No matching file for ${t.title}"; return }
+    s.status_banner = "Loading ${t.title} → Deck ${deck + 1}"
+}
+
+priv fn inside_box(r: ui.Rect, x: f32, y: f32) -> bool {
+    x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
+}
+
+pub fn drop_list(s: AppState, x: f32, y: f32) -> i32 {
+    if !inside_box(s.sidebar_clip, x, y) { return -1 }
+    for i in 0..s.list_targets.len() {
+        if inside_box(s.list_targets[i], x, y) { return i.to_i32() }
+    }
+    -1
+}
+
+pub fn insertion_at(s: AppState, x: f32, y: f32) -> i32 {
+    if s.active_list < 0 || !s.search_field.value.is_empty() || !inside_box(s.table_clip, x, y) { return -1 }
+    let pos = ((y - s.table_y + 12.0) / 24.0).to_i32() + s.page * PAGE_SIZE
+    let end = (s.page + 1) * PAGE_SIZE
+    if pos > s.list_rows.len().to_i32() { s.list_rows.len().to_i32() } else if pos > end { end } else { pos }
+}
+
+priv fn finish_drop(mut s: AppState, x: f32, y: f32) needs { DjNative } {
+    let side = drop_list(s, x, y)
+    let pos = insertion_at(s, x, y)
+    if side < 0 && pos < 0 { return }
+    stage_rows(s)
+    let target = if side >= 0 { side } else { s.active_list }
+    if DjNative.dj_list_drop(target, pos) != 0 {
+        s.status_banner = if pos < 0 { "Added to playlist" } else { "Playlist reordered" }
+    } else { s.status_banner = "Playlist changed or could not be saved" }
+}
+
+// Read actual presented rectangles, including scroll offsets, after layout.
+pub fn list_layout(mut s: AppState, scene: ui.Scene<Msg>) {
+    if s.lists.is_empty() { s.list_targets = []; return }
+    let root = ui.Id.root().child("root").child("browser-split")
+    let side = root.child("sidebar")
+    let empty = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    s.sidebar_clip = scene.rect_of(side) ?? empty
+    s.list_targets = []
+    for i in 0..s.lists.len() { s.list_targets.push(scene.rect_of(side.child("playlist-${i}")) ?? empty) }
+    let table = root.child("main-pane").child("lib-pane").child("lib-scroll")
+    s.table_clip = scene.rect_of(table) ?? empty
+    s.table_y = s.table_clip.y - scene.scroll_of(table)
+}
+
+
+priv fn same_rows(a: Vec<TrackInfo>, b: Vec<TrackInfo>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i].ref != b[i].ref { return false } }
+    true
+}
+
+// AppKit secondary clicks are resolved against the actual visible rows. This
+// handles resizing, scrolling, filtering, sort order and both deck pairs.
+pub fn context_input(mut s: AppState, scene: ui.Scene<Msg>) needs { DjNative } {
+    let x = DjNative.dj_take_context_x()
+    if x < 0.0 { return }
+    let y = DjNative.dj_context_y()
+    let target = drop_list(s, x, y)
+    if target >= 0 { manage_list(mut s, target); return }
+    let root = ui.Id.root().child("root").child("browser-split").child("main-pane")
+    let table = if s.active_tab == BrowseTab.YouTube { root.child("yt-pane").child("yt-scroll") }
+        else if s.active_tab == BrowseTab.Spotify { root.child("sp-pane").child("sp-scroll") }
+        else if s.active_tab == BrowseTab.Suggestions { root.child("sugg-pane").child("sugg-scroll") }
+        else { root.child("lib-pane").child("lib-scroll") }
+    if scene.rect_of(table) is .Some(clip) {
+        if !inside_box(clip, x, y) { return }
+        let ids = visible_track_indices(s)
+        for i in 0..ids.len() {
+            let row = ids[i]
+            if scene.rect_of(table.child("row-${i}-${row}")) is .Some(rect) {
+                if inside_box(rect, x, y) { track_menu(mut s, row, false); return }
+            }
+        }
+    }
+}
+
+priv fn manage_list(mut s: AppState, index: i32) needs { DjNative } {
+    let result = DjNative.dj_list_manage(index)
+    if result == -3 { leave_list(mut s) }
+    if result == -2 { s.status_banner = "Could not save playlist. Check free space." }
+    if result >= 0 { open_list(mut s, result) }
+}

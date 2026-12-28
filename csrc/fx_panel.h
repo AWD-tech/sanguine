@@ -1,6 +1,7 @@
 // Native performance panel. It stays beside the mixer and never owns playback.
 #import "fx_api.h"
 #import "stems.h"
+#import "stem_queue_panel.h"
 extern int dj_dvs_source(int);
 extern int dj_last_deck(void);
 
@@ -13,6 +14,7 @@ static NSString *fxPreference(void) {
 void dj_fx_init(void) {
     NSDictionary *p=[NSDictionary dictionaryWithContentsOfFile:fxPreference()];
     dj_fx_auto_stems([p[@"PrepareStems"] boolValue]);
+    dj_stem_set_quality([p[@"StemQuality"] intValue]);
 }
 
 @interface DJFXView : NSView @end
@@ -23,12 +25,12 @@ void dj_fx_init(void) {
 @interface DJFXPanel : NSObject<NSWindowDelegate> {
     NSPanel *panel;
     NSTimer *timer;
-    NSSegmentedControl *decks,*types,*scope,*division;
+    NSSegmentedControl *decks,*types,*scope,*division,*quality;
     NSSlider *mix,*feedback;
     NSButton *bypass,*reset,*sync,*prepare,*autoPrepare;
     NSPopUpButton *reference;
     NSStepper *step;
-    NSTextField *title,*tempo,*wetText,*feedbackText,*key,*hint,*stemState;
+    NSTextField *title,*tempo,*wetText,*feedbackText,*key,*hint,*stemState,*qualityHint;
 }
 - (void)show;
 @end
@@ -70,7 +72,7 @@ void dj_fx_init(void) {
     [panel.contentView addSubview:line];
 }
 - (void)build {
-    NSRect frame=NSMakeRect(0,0,634,540);
+    NSRect frame=NSMakeRect(0,0,634,600);
     panel=[[NSPanel alloc] initWithContentRect:frame
         styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskNonactivatingPanel
         backing:NSBackingStoreBuffered defer:NO];
@@ -131,8 +133,14 @@ void dj_fx_init(void) {
         target:self action:@selector(change:)];
     autoPrepare.frame=NSMakeRect(22,462,590,25);
     [panel.contentView addSubview:autoPrepare];
-    [self label:@"First use downloads 79 MB. Up to 8 min per track. Local cache up to 2 GB."
-        x:24 y:496 w:590 bold:NO];
+    [self label:@"Separation" x:24 y:503 w:106 bold:NO];
+    quality=[self segments:@[@"Standard",@"High Quality",@"HTDemucs FT"] x:140 y:496 w:473];
+    [quality setAccessibilityLabel:@"Stem separation quality"];
+    [quality setEnabled:dj_stem_ft_supported() forSegment:STEM_FINE_TUNED];
+    [quality setToolTip:@"Four specialist models. Requires macOS 15 or later and 2 GB free for setup." forSegment:STEM_FINE_TUNED];
+    qualityHint=[self label:@"" x:24 y:538 w:590 bold:NO];
+    [self label:@"Applies to future preparations. Reload prepared tracks to change quality. 8 min limit."
+        x:24 y:562 w:590 bold:NO];
     [panel center];
 }
 - (void)refresh {
@@ -176,16 +184,20 @@ void dj_fx_init(void) {
     prepare.enabled=s.loaded && s.status<=0 && s.status!=STEM_LENGTH && s.status!=STEM_UNSUPPORTED;
     prepare.title=s.status<0 ? @"Retry" : @"Prepare";
     autoPrepare.state=dj_fx_auto_enabled()?NSControlStateValueOn:NSControlStateValueOff;
+    quality.selectedSegment=dj_stem_quality();
+    qualityHint.stringValue=quality.selectedSegment==STEM_FINE_TUNED ?
+        @"Experimental · 411 MB on first use. Four specialist models. Allow extra time." :
+        quality.selectedSegment==STEM_ENHANCED ?
+        @"Two passes with different timing to reduce bleed. Uses the 79 MB model." :
+        @"One pass · 79 MB on first use. Saved local stems share a 2 GB cache.";
     switch(s.status) {
-        case 100: stemState.stringValue=s.cached?@"Ready · Saved locally":@"Ready · In memory";break;
+        case 100: stemState.stringValue=[NSString stringWithFormat:@"Ready · %@ · %@",stemQualityName(s.stem_quality),
+                         s.cached?@"Saved locally":@"In memory"];break;
         case STEM_FETCHING: stemState.stringValue=@"Downloading model…";break;
         case STEM_STARTING: stemState.stringValue=@"Checking cache and preparing…";break;
         case STEM_QUEUED: stemState.stringValue=@"Queued";break;
-        case STEM_LENGTH: stemState.stringValue=@"Track exceeds eight minutes";break;
-        case STEM_UNSUPPORTED: stemState.stringValue=@"Requires macOS 13 or later";break;
-        case STEM_DOWNLOAD: stemState.stringValue=@"Download failed. Check the connection.";break;
         case 0: stemState.stringValue=s.loaded?@"Ready to prepare":@"No track loaded";break;
-        default: stemState.stringValue=s.status<0 ? @"Couldn’t prepare stems." :
+        default: stemState.stringValue=s.status<0 ? stemFailure(s.status) :
              [NSString stringWithFormat:@"Separating · %d%%",s.status];
     }
 }
@@ -201,10 +213,11 @@ void dj_fx_init(void) {
     else if (control==reset) dj_fx_set(di,FX_SEMITONES,0);
     else if (control==sync) dj_fx_set(di,FX_SYNC,(int)reference.indexOfSelectedItem);
     else if (control==prepare) dj_stem_action(di,0);
-    else if (control==autoPrepare) {
-        BOOL on=autoPrepare.state==NSControlStateValueOn;
-        dj_fx_auto_stems(on);
-        [@{@"PrepareStems":@(on)} writeToFile:fxPreference() atomically:YES];
+    else if (control==autoPrepare || control==quality) {
+        dj_fx_auto_stems(autoPrepare.state==NSControlStateValueOn);
+        dj_stem_set_quality((int)quality.selectedSegment);
+        [@{@"PrepareStems":@(dj_fx_auto_enabled()),@"StemQuality":@(dj_stem_quality())}
+            writeToFile:fxPreference() atomically:YES];
     }
     [self refresh];
 }

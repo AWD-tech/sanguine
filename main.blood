@@ -125,6 +125,8 @@ pub fn main() -> u8 {
                 let leased = r.take_slot(ix)
                 if move leased is .Some(lw) {
                     defer r.restore_slot(ix, move lw)
+                    list_layout(mut state, lw.session.scene)
+                    context_input(mut state, lw.session.scene)
                     let typing = is_search_field_id(lw.session.scene.focused())
                     DjNative.dj_set_typing(if typing { 1 } else { 0 })
                     if typing != state.text_input_focused {

@@ -13,7 +13,7 @@
 1. **Install.** On an Apple silicon Mac running macOS 12 or later, open the DMG and drag Sanguine into Applications. The beta is ad hoc signed. macOS may ask you to approve it in Privacy & Security.
 2. **Load two tracks.** Choose Local Device or Import, then load a track on each deck. All four decks start empty. You can also import playlists, browse a local SoFTTSeek library or search YouTube.
 3. **Start both decks.** Click **Both** or press **Space** in the Standard layout. Move the crossfader between the two tracks. Select **3 + 4** to mix in a second pair.
-4. **Try a live edit.** On macOS 13 or later, choose **Stems → Prepare Stems** and tap **Drums** to take the beat out. Tap again to bring it back. The first preparation downloads a 79 MB model. Tracks must be fully loaded and eight minutes or shorter.
+4. **Try a live edit.** On macOS 13 or later, choose **Stems → Prepare Stems** and tap **Drums** to take the beat out. Tap again to bring it back. Standard and High Quality download a 79 MB model on first use. Tracks must be fully loaded and eight minutes or shorter.
 5. **Record.** Press **REC** to start and stop. Find your mix in `~/Music/Sanguine-Recordings`.
 
 > **Hardware beta**
@@ -26,7 +26,7 @@
 | Local files | Scan Music and Downloads or import files and folders. |
 | SoFTTSeek | Read the local library and follow changes in its download folders. |
 | YouTube | Search by title or paste a link. Playback depends on video availability, yt-dlp and FFmpeg. Compatible transfers can play while buffering. |
-| Playlists | Match imported track lists to readable files on your Mac. Subscription playback is unavailable. |
+| Playlists | Combine local, SoFTTSeek, YouTube and Spotify entries in the same playlist. Subscription playback is unavailable. |
 
 Use audio you have permission to play and record. For optional YouTube tools, install [yt-dlp](https://github.com/yt-dlp/yt-dlp) and [FFmpeg](https://ffmpeg.org/) on your Mac.
 
@@ -40,6 +40,14 @@ Use audio you have permission to play and record. For optional YouTube tools, in
 
 ## Crates, sets and playlists
 
+Start in **All Audio**. Click **+ New** beside Playlists or right-click a selection to create a playlist. Use Command-click for individual tracks and Shift-click for a range. Drag tracks onto a playlist or use **Add to Playlist**. Open a playlist and clear its search to reorder tracks by dragging. Right-click its name to rename, duplicate, move or delete it. Changes to a synced playlist become a local copy. A later sync can bring back a separate copy from the original source.
+
+Right-click a track to choose a deck, edit track details, set a colour or manage local files. Edits are stored in Sanguine. Removing a track from a playlist leaves the source file intact. Removing it from the local library hides it for the session.
+
+Double-click the **BPM** cell of a local or matched track to edit its beatgrid. Type the BPM, tap Space in time, or use Option + ↑ / ↓ to double or halve it. Adjust the first downbeat, then choose **Save & Lock**. **Use detected** restores automatic analysis. The lock survives rescans and reanalysis.
+
+**Sync** refreshes the watched folders and playlists. **Spotify Sync** accepts public playlist, album or track links. The progress bar shows processed tracks, remaining tracks and failures. Choose **Retry sync** after an error. Public previews can omit tracks. Sanguine uses available export data and analyses matched local audio. A dash means a value is unavailable.
+
 **Suggested Mixes** ranks tracks by key, tempo and genre, including half-time and double-time matches.
 
 **Crates + Sets** opens editable smart crates and set history. Combine title, artist, genre, tempo range, key and source rules using all or any. Filters use the available track metadata. The app saves hot cues, main cue, grid edits and loop slots for local tracks. A set starts when the app launches or you choose New Set. History records one entry per load in each set after one second of audible master output. Headphone previews stay out of the history. Search the tracklist or export CSV.
@@ -50,7 +58,15 @@ Use audio you have permission to play and record. For optional YouTube tools, in
 
 Load a track and select **Stems → Prepare Stems** on any deck. Preparation runs in the background, one deck at a time. Prepare before a live mix. Once ready, tap **Vocal**, **Melody**, **Bass** or **Drums** to mute or restore each part. An × marks a muted part. **Acapella** isolates vocals, **Inst** removes them and **All** restores the original audio. Changing back to Hot Cues keeps the mix. A dot beside Stems shows that a part is muted. Studio → Hardware lets you learn the same actions on MIDI pads.
 
-On macOS 13 or later, the first use downloads a checksum-verified 79 MB [HTDemucs model](https://github.com/john-rocky/CoreML-Models/releases/tag/demucs-v1) into the local cache. Processing stays on the Mac. The model is cached between sessions. Enable automatic local preparation in FX + Key to analyze new loads. Sanguine reuses saved local stems even with automatic preparation off. The cache holds up to 2 GiB and reserves 1 GiB of free storage. Duplicated decks share audio with independent mutes. The waveforms reflect the audible parts. This beta limits stem preparation to fully loaded tracks up to eight minutes to bound memory use. Melody includes all remaining instruments. Separation may leave some bleed.
+**FX + Key → Separation** sets the quality for future preparations. Reload an already prepared track to change its quality. Each mode keeps separate results. Choose Standard or High Quality if the larger model is unavailable.
+
+- **Standard** uses a single pass with the [79 MB HTDemucs model](https://github.com/john-rocky/CoreML-Models/releases/tag/demucs-v1) on macOS 13 or later.
+- **High Quality** averages two time-shifted passes with that same model. It takes longer and can reduce bleed.
+- **HTDemucs FT** is experimental. [Raindog’s Core ML export](https://huggingface.co/raindog-audio-instruments/htdemucs-ft-fused-coreml) runs four specialist models together. It requires macOS 15 or later, a 411 MB download and 2 GB free for setup. The model card describes the provenance and licensing history.
+
+Right-click a local track and choose **Prepare Stems** to prepare it without changing any deck. The queue shows progress, failures and remaining tracks. Load the track after preparation to use its saved stems. Enable automatic local preparation in **FX + Key** to prepare new loads automatically.
+
+Sanguine checks each download’s SHA-256 before installation. Processing stays on the Mac. The local stem cache is shared across quality settings, holds up to 2 GiB and reserves 1 GiB of free storage. Decks can still use in-memory stems if saving fails. Duplicated decks share audio with independent mutes. The waveforms reflect the audible parts. Tracks must be fully loaded and eight minutes or shorter. Melody includes all remaining instruments. Separation may leave some bleed.
 
 ## Studio
 
@@ -97,7 +113,7 @@ Quit any other copy before opening the local build. The build script signs the a
 | Native audio and hardware | [ffi.blood](ffi.blood), [engine](csrc/dj_engine.c), [routing](csrc/booth.h) |
 | Track matching and stems | [suggest.blood](suggest.blood), [Core ML separation](csrc/stems.m) |
 
-Sanguine is an independent project. [Anomaly](https://github.com/anomalyco) develops Blood. On-device separation uses [HTDemucs](assets/Demucs-LICENSE.txt) with [Core ML models from John Rocky](https://github.com/john-rocky/CoreML-Models/releases/tag/demucs-v1).
+Sanguine is an independent project. [Anomaly](https://github.com/anomalyco) develops Blood. On-device separation uses [HTDemucs](assets/Demucs-LICENSE.txt) with Core ML exports from [John Rocky](https://github.com/john-rocky/CoreML-Models/releases/tag/demucs-v1) and [Raindog Audio Instruments](https://huggingface.co/raindog-audio-instruments/htdemucs-ft-fused-coreml).
 
 ## Regression tests
 
@@ -107,9 +123,13 @@ Run `sh tests/buffering.sh` with FFmpeg installed to check early playback, cue p
 
 Run `sh tests/studio.sh` to exercise two virtual CoreMIDI sources, simultaneous mappings, disconnects and skin validation. After building, run `sh tests/keyboard.sh` in a logged-in Mac session to verify shortcuts in both layouts and search focus with silent local files.
 
-Run `sh tests/stems.sh` to test the actual Core ML model on a synthetic stereo tone across segment boundaries. The first run needs internet access to download the model. The offline engine suite covers all 16 mute combinations.
+Run `sh tests/stems.sh` to test Standard and High Quality on a synthetic stereo tone across segment boundaries, plus a fixture for the FT tensor layout. The first run needs internet access to download the shared model. Use `SANGUINE_FT_TEST=1 sh tests/stems.sh` to also download and run the FT model. The offline engine suite covers all 16 mute combinations.
+
+Run `sh tests/playlists.sh` for persistence and mixed sources, and `sh tests/tempo.sh` for beat detection and manual corrections.
 
 Additional offline tests include `sh tests/booth.sh` for cue routing and synthetic timecode, `sh tests/fx.sh` for effects, stems and key shifts, `sh tests/catalog.sh` for playlist imports and sampler storage, and `sh tests/library.sh` for marker persistence, smart crates and history. Set `SANGUINE_LIBRARY_UI=1` for the library window test.
+
+The version number glows green when a newer beta is available. Finish your set before clicking the update.
 
 Run `sh tests/ota.sh` in a logged-in Mac session for two consecutive updates, invalid downloads, rollback and relaunch checks. Starting with v0.5.1, updates keep the app folder in place so Dock bookmarks stay valid. The previous process exits before the new one opens. An update **from** v0.5.0 or earlier still uses the old updater. If a duplicate remains in Recents, drag the inactive icon out of the Dock until Remove appears, then release it.
 

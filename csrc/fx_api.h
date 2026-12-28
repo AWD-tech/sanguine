@@ -8,7 +8,7 @@ typedef struct {
 
 typedef struct {
     FXSettings settings;
-    int loaded, key, major, status, cached;
+    int loaded, key, major, status, cached, stem_quality;
     float bpm;
     char title[256];
 } FXSnapshot;

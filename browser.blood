@@ -1,0 +1,135 @@
+namespace blood_dj
+
+priv fn list_button(skin: Skin, key: str, label: str, action: Msg, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style {}.with_bg(skin.btn).with_hover_bg(skin.btn_hover).with_radius(3.0 * skin.radius).with_color(readable(skin.text, skin.btn)).with_hover_color(readable(skin.text, skin.btn_hover)).with_pad_xy(7.0, 2.0).with_font(ui.Font.sized(10.0, ui.FACE_SEMIBOLD)))
+    v.button_styled(key, label, st, action.clone())
+}
+
+priv fn draw_playlists(s: AppState, mut v: ui.View<Msg>) {
+    let target = if s.dragging is .Some(d) { drop_list(s, d.x, d.y) } else { -1 }
+    let skin = s.skin
+    v.row("playlist-actions", ui.Box { w: .Fill, h: .Fixed { pt: 24.0 }, align: .Center, justify: .SpaceBetween }) { mut v =>
+        draw_sidebar_section(skin, "collections", "PLAYLISTS", mut v)
+        list_button(skin, "new-list", "+ New", Msg.ListManage { index: -1 }, mut v)
+    }
+    for i in 0..s.lists.len() {
+        let active = s.active_list == i.to_i32()
+        let drop = target == i.to_i32()
+        let bg = if drop { selection_fill(skin, skin.sidebar) } else if active { skin.btn } else { skin.sidebar }
+        let st = v.style(ui.Style {}.with_bg(bg).with_hover_bg(if drop { bg } else { row_hover(bg, skin.row_hover) }).with_pad_xy(8.0, 2.0))
+        v.row("playlist-${i}", ui.Box { style: st, w: .Fill, h: .Fixed { pt: 22.0 }, align: .Center, gap: 5.0 }) { mut v =>
+            v.on_click(Msg.ListOpen { index: i.to_i32() })
+            let text = v.style(ui.Style {}.with_color(readable(if active || drop { skin.text } else { skin.text_dim }, bg)).with_font(ui.Font.sized(11.0, if active || drop { ui.FACE_BOLD } else { ui.FACE_REGULAR })))
+            v.text("mark", if drop { "+" } else if active { "▶" } else { "♫" }, text)
+            v.text_box("name", clip_str(s.lists[i].name, 19), .Fill, .Hug, text)
+            v.text("count", "${s.lists[i].count}", text)
+        }
+        v.on_input { move ev =>
+            match ev.kind {
+                ui.InputKind.Down { button, .. } => {
+                    if button == ui.Button.Right || ev.mods.ctrl { ui.Reply.Send(Msg.ListManage { index: i.to_i32() }) }
+                    else { ui.Reply.Pass }
+                }
+                _ => ui.Reply.Pass
+            }
+        }
+    }
+}
+
+priv fn paging(s: AppState, count: u64, mut v: ui.View<Msg>) {
+    if count <= PAGE_SIZE.to_u64() && s.page == 0 { return }
+    let pages = (count.to_i32() + PAGE_SIZE - 1) / PAGE_SIZE
+    let st = v.style(ui.Style {}.with_color(readable(s.skin.text, s.skin.row_a)).with_font(ui.Font.sized(10.5, ui.FACE_SEMIBOLD)))
+    v.row("pages", ui.Box { style: v.style(ui.Style {}.with_bg(s.skin.row_a)), w: .Fill, h: .Fixed { pt: 22.0 }, align: .Center, justify: .Center, gap: 12.0 }) { mut v =>
+        if s.page > 0 { list_button(s.skin, "prev", "‹ Previous", Msg.Page { step: -1 }, mut v) }
+        v.text("position", "${count} tracks   ·   Page ${s.page + 1} / ${pages}", st)
+        if s.page + 1 < pages { list_button(s.skin, "next", "Next ›", Msg.Page { step: 1 }, mut v) }
+    }
+}
+
+priv fn sync_bar(s: AppState, mut v: ui.View<Msg>) {
+    let total = s.sync_total
+    let done = if s.sync_done > total { total } else { s.sync_done }
+    let percent = if total > 0 { 100 * done / total } else { 0 }
+    let bg = s.skin.deck_hdr
+    let paint = readable(if s.sync_failed > 0 { s.skin.amber } else { s.skin.green }, bg)
+    let st = v.style(ui.Style {}.with_color(readable(s.skin.text, bg)).with_font(ui.Font.sized(10.0, ui.FACE_TABULAR_MONO)))
+    let pending = total == 0 && s.spotify_syncing
+    v.row("sync-progress", ui.Box { style: v.style(ui.Style {}.with_bg(bg).with_pad_xy(9.0, 2.0)), w: .Fill, h: .Fixed { pt: 23.0 }, gap: 9.0, align: .Center }) { mut v =>
+        let status = if pending { "Finding playlists…" } else if total > 0 { "${percent}%   ${done}/${total}  ·  ${total - done} left  ·  ${s.sync_failed} failed" } else { clip_str(s.spotify_status, 50) }
+        v.text("counts", status, st)
+        if total > 0 || pending {
+            v.row("rail", ui.Box { style: v.style(ui.Style {}.with_bg(surface(bg, paint.with_alpha(0.14))).with_radius(3.0)), w: .Fixed { pt: 170.0 }, h: .Fixed { pt: 6.0 } }) { mut v =>
+                if pending {
+                    v.spacer("step", .Fixed { pt: ((s.tick_count / 2) % 130).to_f32() }, .Fill)
+                }
+                if pending || done > 0 {
+                    v.rect("progress", ui.Box { style: v.style(ui.Style {}.with_bg(paint).with_radius(3.0)), w: .Fixed { pt: if pending { 40.0 } else { 170.0 * done.to_f32() / total.to_f32() } }, h: .Fill })
+                }
+            }
+            v.text_box("summary", clip_str(s.spotify_status, 55), .Fill, .Hug, st)
+        }
+        if !s.spotify_syncing && s.sync_failed > 0 { list_button(s.skin, "retry", "Retry sync", Msg.RetrySync, mut v) }
+    }
+}
+
+priv fn draw_saved_rows(s: AppState, vw: f32, mut v: ui.View<Msg>) {
+    let title_max = calc_title_max(vw)
+    let pos = if s.dragging is .Some(d) { insertion_at(s, d.x, d.y) } else { -1 }
+    let start = s.page * PAGE_SIZE
+    let shown: i32 = 0
+    for i in 0..s.list_rows.len() {
+        let t = s.list_rows[i]
+        if !row_matches(s, t) { continue }
+        shown += 1
+        if shown <= start { continue }
+        if shown > start + PAGE_SIZE { break }
+        let la = !t.path.is_empty() && s.decks[s.deck_base.to_u64()].path == t.path
+        let lb = !t.path.is_empty() && s.decks[s.deck_base.to_u64()+1].path == t.path
+        let mark = if pos == i.to_i32() { 1 } else if pos == i.to_i32()+1 && (i+1 == s.list_rows.len() || shown == start + PAGE_SIZE) { 2 } else { 0 }
+        draw_dj_track_row(s.skin, s.deck_base, (shown-1).to_u64(), vw, t, title_max, row_selected(s, t.index), la, lb, is_track_played(s, t.path), false, 0, "", mark, mut v)
+    }
+    if shown == 0 {
+        let empty = v.style(ui.Style {}.with_color(readable(s.skin.text_dim, s.skin.row_a)).with_pad_all(16.0).with_font(ui.Font.sized(12.0, ui.FACE_REGULAR)))
+        v.text("add", if s.list_rows.is_empty() { "Drag tracks onto this playlist in the sidebar, or right-click a track and choose Add to Playlist." } else { "No matching tracks" }, empty)
+    }
+}
+
+test "library selection tracks visible order, command toggles and shift extends" {
+    let s = make_test_state()
+    select_one(mut s, 0)
+    multi_select(mut s, 1, false)
+    assert row_selected(s, 0) && row_selected(s, 1)
+    multi_select(mut s, 0, false)
+    assert !row_selected(s, 0) && row_selected(s, 1)
+    multi_select(mut s, 0, true)
+    assert row_selected(s, 0) && row_selected(s, 1)
+    select_one(mut s, 1)
+    assert !row_selected(s, 0) && row_selected(s, 1)
+    leave_list(mut s)
+    assert !row_selected(s, 1)
+}
+
+test "mixed playlist accepts drops only in displayed rectangles" {
+    let s = make_test_state()
+    s.active_list = 0
+    s.lists.push(Playlist { name: "Friday", count: 2 })
+    s.list_rows = s.tracks.clone()
+    s.list_rows[0].index = LIST_BASE
+    s.list_rows[1].index = LIST_BASE+1
+    s.list_rows[1].kind = 2
+    let w = ui.Scene.open<Msg>(12288, 1440.0, 900.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw_app)
+    list_layout(mut s, w)
+    let side = s.list_targets[0]
+    assert side.w > 10.0 && s.table_clip.h > 24.0
+    assert drop_list(s, side.x+5.0, side.y+5.0) == 0
+    assert drop_list(s, side.x+side.w+6.0, side.y+5.0) == -1
+    assert insertion_at(s, s.table_clip.x+5.0, s.table_y+3.0) == 0
+    assert insertion_at(s, s.table_clip.x+5.0, s.table_y+19.0) == 1
+    assert insertion_at(s, s.table_clip.x+5.0, s.table_y+43.0) == 2
+    s.search_field.set("SLICK")
+    assert insertion_at(s, s.table_clip.x+5.0, s.table_y+3.0) == -1
+    assert visible_track_indices(s).len() == 1
+}

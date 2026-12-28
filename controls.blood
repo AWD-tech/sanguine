@@ -70,6 +70,7 @@ priv fn library_input(mut s: AppState, op: str, val: i32) needs { DjNative } {
         let path = s.decks[deck.to_u64()].path
         for i in 0..s.tracks.len() {
             if s.tracks[i].path == path {
+                leave_list(mut s)
                 s.active_tab = BrowseTab.All
                 s.view_mode = ViewMode.Scope
                 s.search_field.set("")
@@ -84,25 +85,36 @@ priv fn library_input(mut s: AppState, op: str, val: i32) needs { DjNative } {
         s.status_banner = "Deck ${deck + 1} has no local library match"
         return
     }
-    if s.active_tab == BrowseTab.YouTube || s.active_tab == BrowseTab.Spotify || s.active_tab == BrowseTab.Soundboard {
-        s.status_banner = "Choose a track in the local library"
-        return
-    }
     let vis = visible_track_indices(s)
-    if op == "all" {
+    if op == "all" && s.active_tab != BrowseTab.Soundboard {
         if vis.len() > 0 {
-            s.selected_row = vis[0]
+            select_one(mut s, vis[0])
             s.all_selected = true
             s.status_banner = "Selected ${vis.len()} visible tracks"
         }
+        return
+    }
+    if s.active_list >= 0 {
+        if op == "remove" && selection_visible(s) {
+            stage_rows(s)
+            if DjNative.dj_list_remove(s.active_list) != 0 { clear_rows(mut s) }
+        } else if op == "finder" && selection_visible(s) {
+            let path = s.list_rows[(s.selected_row - LIST_BASE).to_u64()].path
+            if !path.is_empty() { let _ = file_action(path, 0) }
+        } else { s.status_banner = "Right-click a playlist track for options" }
+        return
+    }
+    if s.active_tab == BrowseTab.YouTube || s.active_tab == BrowseTab.Spotify || s.active_tab == BrowseTab.Soundboard {
+        s.status_banner = "Choose a track in the local library"
         return
     }
     if !selection_visible(s) {
         s.status_banner = "Select a visible library track first"
         return
     }
-    let many = s.all_selected && (op == "prepare" || op == "remove")
-    let count = if many { vis.len().to_i32() } else { 1 }
+    let many = (s.all_selected || s.multi.len() > 1) && (op == "prepare" || op == "remove")
+    let count: i32 = 0
+    for j in 0..vis.len() { if row_selected(s, vis[j]) { count += 1 } }
     let mode = if val == 0 && s.genre_filter.is_empty() { 1 } else { val }
     if op == "remove" && DjNative.dj_confirm_remove(count, mode) == 0 { return }
     let changed: i32 = 0
@@ -111,7 +123,7 @@ priv fn library_input(mut s: AppState, op: str, val: i32) needs { DjNative } {
         if many {
             let include = false
             for j in 0..vis.len() { if vis[j] == t.index { include = true; break } }
-            if !include { continue }
+            if !include || !row_selected(s, t.index) { continue }
         } else if t.index != s.selected_row { continue }
         if op == "sample" {
             provide { std.mem.Arena } {
@@ -147,8 +159,8 @@ priv fn library_input(mut s: AppState, op: str, val: i32) needs { DjNative } {
         }
     }
     if op == "remove" {
-        s.all_selected = false
-        s.selected_row = -1
+        clear_rows(mut s)
+        s.page = 0
         s.status_banner = "Removed ${changed} of ${count} selected tracks"
         if mode == 2 { DjNative.dj_lib_rescan() }
     } else { s.status_banner = "Added ${changed} tracks to Prepare" }

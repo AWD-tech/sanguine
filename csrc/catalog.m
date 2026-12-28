@@ -75,24 +75,53 @@ static NSString *identity(NSString *s) {
 }
 
 static BOOL playablePath(NSString *path) {
+    BOOL directory=NO;
     return [path hasPrefix:@"/"] && [@[@"mp3",@"mp4",@"aac",@"m4a",@"wav",@"flac",@"aiff",@"aif",@"ogg",@"opus",@"alac",@"caf"] containsObject:path.pathExtension.lowercaseString] &&
+        [NSFileManager.defaultManager fileExistsAtPath:path isDirectory:&directory] && !directory &&
         [NSFileManager.defaultManager isReadableFileAtPath:path];
 }
 
-static void appendSong(NSMutableArray *out, NSString *name, NSString *artist, NSString *location, NSURL *dir) {
-    NSString *path=clean(location);
+extern void dj_playlist_import(NSString *sourceID,NSString *name,NSArray<NSDictionary *> *rows);
+
+static void publishCatalog(NSString *name,NSArray *songs) {
+    if (name.length && songs.count)
+        dj_playlist_import([@"catalog:" stringByAppendingString:name],name,songs);
+}
+
+static BOOL validVideoID(NSString *value) {
+    return value.length==11 && [value rangeOfString:@"[^A-Za-z0-9_-]" options:NSRegularExpressionSearch].location==NSNotFound;
+}
+
+static NSString *spotifyResource(NSString *input);
+
+static NSMutableDictionary *appendSong(NSMutableArray *out, NSString *name, NSString *artist, NSString *location, NSURL *dir) {
+    NSString *path=clean(location), *uri=nil, *videoID=nil;
     if ([path hasPrefix:@"file:"]) {
         NSURL *url=[NSURL URLWithString:path];
         path=(!url.host.length || [url.host isEqual:@"localhost"]) ? url.path : @"";
     } else if ([path containsString:@"://"] || [path hasPrefix:@"spotify:"]) {
-        path=@""; // Remote identifiers never grant access to audio.
+        NSString *resource=spotifyResource(path);
+        if ([resource hasPrefix:@"track/"]) uri=[@"spotify:track:" stringByAppendingString:resource.lastPathComponent];
+        NSURLComponents *link=[NSURLComponents componentsWithString:path];
+        if ([link.host.lowercaseString isEqual:@"youtu.be"]) videoID=link.path.lastPathComponent;
+        if ([@[@"youtube.com",@"www.youtube.com",@"music.youtube.com",@"m.youtube.com"] containsObject:link.host.lowercaseString])
+            for (NSURLQueryItem *q in link.queryItems) if ([q.name isEqual:@"v"]) videoID=q.value;
+        if (validVideoID(videoID)) uri=[@"https://www.youtube.com/watch?v=" stringByAppendingString:videoID];
+        path=@""; // Remote identifiers never grant access to local files.
     } else if (path.length && ![path hasPrefix:@"/"]) {
         path=[dir.path stringByAppendingPathComponent:path].stringByStandardizingPath;
     }
     NSString *title=clean(name);
     if (!title.length) title=path.lastPathComponent.stringByDeletingPathExtension;
-    if (title.length && out.count<20000)
-        [out addObject:@{@"title":title,@"artist":clean(artist),@"path":playablePath(path)?path:@""}];
+    if (!title.length && uri.length) title=uri;
+    if (!title.length || out.count>=20000) return nil;
+    BOOL local=playablePath(path);
+    NSMutableDictionary *row=[@{@"title":title,@"artist":clean(artist),@"path":local?path:@"",
+        @"kind":local?@0:validVideoID(videoID)?@1:uri?@2:@3} mutableCopy];
+    if (uri) row[@"uri"]=uri;
+    if (validVideoID(videoID)) row[@"id"]=videoID;
+    [out addObject:row];
+    return row;
 }
 
 static NSArray *columns(NSString *line, unichar delimiter) {
@@ -165,18 +194,41 @@ static NSArray *readPlaylist(NSURL *file) {
         NSString *first=lines.firstObject;
         unichar sep=[first containsString:@"\t"]?'\t':[first containsString:@";"]?';':',';
         NSArray *header=columns(first,sep);
-        NSInteger title=-1, artist=-1, path=-1;
-        for (int i=0;i<header.count;i++) {
+        NSInteger title=-1, artist=-1, path=-1, uri=-1, tempo=-1, keyCol=-1, mode=-1, genres=-1, duration=-1;
+        for (NSUInteger i=0;i<header.count;i++) {
             NSString *key=identity(header[i]);
             if ([@[@"name",@"title",@"trackname",@"tracktitle",@"song",@"songname",@"track"] containsObject:key]) title=i;
             if ([@[@"artist",@"artists",@"artistname",@"artistnames",@"trackartist",@"trackartists"] containsObject:key]) artist=i;
+            if ([@[@"uri",@"trackuri",@"trackurl",@"spotifyuri",@"url"] containsObject:key]) uri=i;
+            if ([@[@"tempo",@"bpm"] containsObject:key]) tempo=i;
+            if ([key isEqual:@"key"]) keyCol=i;
+            if ([key isEqual:@"mode"]) mode=i;
+            if ([key isEqual:@"durationms"]) duration=i;
+            if ([@[@"genre",@"genres"] containsObject:key]) genres=i;
             if ([@[@"location",@"path",@"filepath",@"file"] containsObject:key]) path=i;
         }
-        if (title<0 && path<0) return @[];
+        if (title<0 && path<0 && uri<0) return @[];
         for (NSUInteger i=1; i<lines.count && out.count<20000; i++) @autoreleasepool {
             NSArray *row=columns(lines[i],sep);
             if (row.count!=header.count) continue;
-            appendSong(out,title<0?@"":row[title],artist<0?@"":row[artist],path<0?@"":row[path],dir);
+            NSString *location=path>=0?row[path]:@"";
+            if (!location.length && uri>=0 && ([row[uri] containsString:@"://"] || [row[uri] hasPrefix:@"spotify:"])) location=row[uri];
+            NSMutableDictionary *song=appendSong(out,title<0?@"":row[title],artist<0?@"":row[artist],location,dir);
+            if (tempo>=0 && [row[tempo] doubleValue]>20 && [row[tempo] doubleValue]<=400) song[@"bpm"]=@([row[tempo] doubleValue]);
+            if (genres>=0) song[@"genre"]=row[genres];
+            if (duration>=0 && [row[duration] doubleValue]>0) song[@"duration"]=@([row[duration] doubleValue]/1000);
+            if (keyCol>=0) {
+                NSString *key=[row[keyCol] uppercaseString];
+                if ([key rangeOfString:@"^([1-9]|1[0-2])[AB]$" options:NSRegularExpressionSearch].location!=NSNotFound)
+                    song[@"key"]=key;
+                else if (mode>=0 && [@[@"0",@"1"] containsObject:row[mode]] &&
+                         [key rangeOfString:@"^([0-9]|1[01])$" options:NSRegularExpressionSearch].location!=NSNotFound) {
+                    // Spotify pitch class starts at C. Convert mode 0/1 to Camelot minor/major.
+                    BOOL major=[row[mode] intValue]==1;
+                    int number=(key.intValue*7+(major?7:4))%12+1;
+                    song[@"key"]=[NSString stringWithFormat:@"%d%@",number,major?@"B":@"A"];
+                }
+            }
         }
     }
     return out;
@@ -203,10 +255,18 @@ static NSArray *resolveSongs(NSArray *songs) {
         NSString *artist=clean(song[@"artist"]), *title=clean(song[@"title"]);
         NSString *path=clean(song[@"path"]);
         if (!playablePath(path)) path=artist.length ? lookup[matchKey(artist,title)] : @"";
-        [output addObject:@{@"title":title,@"artist":artist,@"path":playablePath(path)?path:@""}];
+        NSMutableDictionary *result=song.mutableCopy;
+        result[@"title"]=title;
+        result[@"artist"]=artist;
+        result[@"path"]=playablePath(path)?path:@"";
+        if (![result[@"kind"] intValue]) result[@"kind"]=[result[@"path"] length]?@0:@3;
+        else if ([result[@"kind"] intValue]==3 && [result[@"path"] length]) result[@"kind"]=@0;
+        [output addObject:result];
     }
     return output;
 }
+
+#import "spotify_sync.h"
 
 @interface PlaylistWindow : NSObject <NSTableViewDataSource,NSTableViewDelegate>
 @end
@@ -254,6 +314,7 @@ static NSArray *resolveSongs(NSArray *songs) {
     for (int n=2;lists[name];n++) name=[NSString stringWithFormat:@"%@ (%d)",base,n];
     lists[name]=songs;
     BOOL ok=[lists writeToFile:supportPath(@"Playlists.plist") atomically:YES];
+    publishCatalog(name,songs);
     [self selectList:name];
     if (!ok) status.stringValue=@"Could not save this playlist. Check free space and permissions.";
 }
@@ -313,12 +374,14 @@ static NSArray *resolveSongs(NSArray *songs) {
         if (result!=NSModalResponseOK) return;
         NSMutableDictionary *row=song.mutableCopy;
         row[@"path"]=open.URL.path;
+        row[@"kind"]=@0;
         NSMutableArray *rows=[self->lists[name] mutableCopy];
         if (j>=rows.count) return;
         rows[j]=row;
         self->lists[name]=rows;
         [self->lists writeToFile:supportPath(@"Playlists.plist") atomically:YES];
         dj_lib_add_local_file(open.URL.fileSystemRepresentation);
+        publishCatalog(name,rows);
         [self refresh:nil];
     }];
 }

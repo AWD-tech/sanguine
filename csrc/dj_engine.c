@@ -30,9 +30,8 @@
 #include "stems.h"
 #include "fx_api.h"
 
-#define DJ_APP_VERSION "0.5.1"
+#define DJ_APP_VERSION "0.6.0"
 #define DJ_ENV_BLOCK 64
-#define DJ_MAX_SPOTIFY 256
 #define DJ_OTA_MANIFEST_URL "https://raw.githubusercontent.com/AWD-tech/sanguine/main/ota/manifest.json"
 
 
@@ -296,7 +295,7 @@ typedef struct AudioTrackBuf {
     struct AudioTrackBuf *owner;
     _Atomic int32_t refcount;
     float *parts[3];
-    int stem_status;
+    int stem_status, stem_quality;
     bool stem_cached, stem_remote, stem_cache_only;
     _Atomic bool stem_wave_ready;
     float (*stem_envelope)[4];
@@ -492,19 +491,13 @@ typedef struct {
     int32_t camelot_maj;
 } LibraryEntry;
 
+static void refresh_spotify_metadata_locked(const LibraryEntry *entry);
+#include "tempo_api.h"
+
 typedef struct {
     char name[DJ_STR_SHORT];
     char mp3_url[DJ_STR_PATH];
 } MiEntry;
-
-typedef struct {
-    char title[DJ_STR_SHORT];
-    char artist[DJ_STR_SHORT];
-    char album[DJ_STR_SHORT];
-    char uri[DJ_STR_PATH];
-    char local_path[DJ_STR_PATH];
-    float duration_sec;
-} SpotifyEntry;
 
 #define DJ_YT_CACHE_CAP 8
 typedef struct {
@@ -584,14 +577,6 @@ typedef struct {
     _Atomic uint64_t a_yt_res_gen;
     YtCacheSlot yt_cache[DJ_YT_CACHE_CAP];
     int32_t yt_cache_next;
-
-    SpotifyEntry spotify_tracks[DJ_MAX_SPOTIFY];
-    int32_t spotify_count;
-    bool spotify_syncing;
-    char spotify_status[DJ_STR_SHORT];
-    char spotify_playlist[DJ_STR_SHORT];
-    char spotify_url[DJ_STR_PATH];
-    _Atomic uint64_t spotify_gen;
 
     MiEntry mi_results[DJ_MAX_MI_RESULTS];
     int32_t mi_count;
@@ -905,23 +890,13 @@ static void infer_metadata_from_path(const char *path, char *title, size_t tsz,
     } else if (strstr(low, "house") || strstr(low, "techno") || strstr(low, "edm") || strstr(low, "club")) {
         str_copy(genre, gsz, "House / Club");
     } else {
-        str_copy(genre, gsz, "Electronic / Pop");
+        str_copy(genre, gsz, "");
     }
 
-    uint32_t h = 2166136261u;
-    for (size_t i = 0; base[i]; i++) { h ^= (uint8_t)base[i]; h *= 16777619u; }
-    if (*bpm_out < 50.0f) {
-        if (strcmp(genre, "Afrobeats") == 0) *bpm_out = 96.0f + (float)(h % 22);
-        else if (strcmp(genre, "Hip-Hop") == 0) *bpm_out = 84.0f + (float)(h % 28);
-        else if (strcmp(genre, "UK Garage / DnB") == 0) *bpm_out = 128.0f + (float)(h % 16);
-        else if (strcmp(genre, "House / Club") == 0) *bpm_out = 120.0f + (float)(h % 12);
-        else *bpm_out = 100.0f + (float)(h % 30);
-    }
-    if (*cam_num == 0) {
-        *cam_num = (int32_t)((h % 12) + 1);
-        *cam_maj = (int32_t)((h >> 8) & 1);
-    }
+    // Leave unknown BPM and key unset until audio analysis completes.
 }
+
+#include "tempo.h"
 
 /* -------------------- Serato-Grade Full-Rate 48kHz DSP Analysis -------------------- */
 static int cmp_float_asc(const void *a, const void *b) {
@@ -1064,8 +1039,10 @@ static void analyze_track_dsp(AudioTrackBuf *tb) {
     tb->transient_count = 0;
     if (n_hops > 16) {
         float *h_flux = (float *)calloc(n_hops, sizeof(float));
-        float *low_flux = (float *)calloc(n_hops, sizeof(float));
+        float *low_flux = (float *)calloc(n_hops*2, sizeof(float));
         if (h_flux && low_flux) {
+            float *tempo_flux=low_flux+n_hops;
+            float energy[4][3]={{0}};
             Biquad t_lp, t_bp, t_hp;
             memset(&t_lp, 0, sizeof(t_lp));
             memset(&t_bp, 0, sizeof(t_bp));
@@ -1097,6 +1074,13 @@ static void analyze_track_dsp(AudioTrackBuf *tb) {
                 float f = dl * 1.85f + dm * 1.30f + dh * 0.55f;
                 h_flux[k] = f;
                 low_flux[k] = dl;
+                // Compare adjacent 10 ms energy windows. This rejects much of
+                // the low-frequency ripple that would otherwise look like kicks.
+                float *cur=energy[k%4], *prev=energy[(k+3)%4];
+                float *old=energy[(k+2)%4], *older=energy[(k+1)%4];
+                cur[0]=rl; cur[1]=rm; cur[2]=rh;
+                for (int band=0;band<3;band++)
+                    tempo_flux[k]+=fmaxf(0,cur[band]+prev[band]-old[band]-older[band]);
                 if (f > max_f) max_f = f;
                 prev_l = rl; prev_m = rm; prev_h = rh;
             }
@@ -1151,48 +1135,13 @@ static void analyze_track_dsp(AudioTrackBuf *tb) {
                 }
             }
 
-            /* 3. Unbiased BPM via Full 364-Lag Normalized Autocorrelation + Parabolic Interpolation */
-            uint64_t w_start_k = n_hops > 2400 ? 1200 : 0;
+            // Exclude the intro of long tracks and include up to 90 seconds.
+            uint64_t w_start_k = n_hops > 18000 ? (n_hops - 18000)/2 : 0;
             uint64_t w_len_k = n_hops - w_start_k;
-            if (w_len_k > 10000) w_len_k = 10000;
+            if (w_len_k > 18000) w_len_k = 18000;
             if (w_len_k > 800) {
-                /* Compute lags 66..356 so EVERY BPM in [68..176] has full 2x harmonic comb! */
-                float acf[364];
-                memset(acf, 0, sizeof(acf));
-                int max_lag = (w_len_k > 360) ? 356 : (int)(w_len_k - 4);
-                for (int lag = 66; lag <= max_lag; lag++) {
-                    double s = 0.0;
-                    uint64_t cnt = w_len_k - (uint64_t)lag;
-                    for (uint64_t k = 0; k < cnt; k++) {
-                        s += (double)h_flux[w_start_k + k] * (double)h_flux[w_start_k + k + (uint64_t)lag];
-                    }
-                    acf[lag] = (float)(s / (double)cnt);
-                }
-                float best_score = -1.0f;
-                int best_lag = 100;
-                for (int lag = 68; lag <= 176; lag++) {
-                    float comb = acf[lag];
-                    if (lag * 2 <= max_lag) comb += 0.35f * acf[lag * 2];
-                    if (lag / 2 >= 66) comb += 0.12f * acf[lag / 2];
-                    float bpm_try = 12000.0f / (float)lag;
-                    float prior = 1.0f + 0.14f * expf(-0.5f * powf((bpm_try - 108.0f) / 30.0f, 2.0f));
-                    float sc = comb * prior;
-                    if (sc > best_score) { best_score = sc; best_lag = lag; }
-                }
-                double y0 = (double)acf[best_lag - 1];
-                double y1 = (double)acf[best_lag];
-                double y2 = (double)acf[best_lag + 1];
-                double denom = y0 - 2.0 * y1 + y2;
-                double delta = fabs(denom) > 1e-12 ? 0.5 * (y0 - y2) / denom : 0.0;
-                if (delta < -0.5) delta = -0.5;
-                if (delta > 0.5) delta = 0.5;
-                double exact_lag = (double)best_lag + delta;
-                double detected = 12000.0 / exact_lag;
-                if (detected >= 68.0 && detected <= 176.0 && best_score > 1e-6f) {
-                    /* Keep 0.01 BPM internal precision to prevent grid drift across 5-min tracks */
-                    tb->bpm = (float)(round(detected * 100.0) / 100.0);
-                }
-
+                float detected=estimate_tempo(tempo_flux+w_start_k,(int)w_len_k);
+                if (detected>0) tb->bpm=detected;
                 /* 4-Beat Bar-1 Kick-Downbeat Phase Comb + Median Transient Attack Alignment! */
                 double bpm_d = (double)(tb->bpm > 40.0f ? tb->bpm : 120.0f);
                 double beat_hops = 12000.0 / bpm_d;
@@ -1316,8 +1265,10 @@ static void analyze_track_dsp(AudioTrackBuf *tb) {
             if (smaj > best_c) { best_c = smaj; best_num = maj_to_cam[root]; best_maj = 1; }
             if (smin > best_c) { best_c = smin; best_num = min_to_cam[root]; best_maj = 0; }
         }
-        tb->camelot_num = best_num;
-        tb->camelot_maj = best_maj;
+        if (best_c>1e-5) {
+            tb->camelot_num = best_num;
+            tb->camelot_maj = best_maj;
+        }
     }
 }
 
@@ -2760,7 +2711,7 @@ static bool publish_track(LoadJob *job, AudioTrackBuf *tb, bool partial) {
     LibraryRecall recall = library_read(tb);
     bool auto_stems=!partial && !job->is_youtube && atomic_load(&auto_prepare_stems);
     // Probe saved analysis on the loader thread, before taking any engine lock.
-    bool restore_stems=!partial && !job->is_youtube && !auto_stems && dj_stem_cache_exists(tb->pcm,tb->frames);
+    bool restore_stems=!partial && !job->is_youtube && !auto_stems && dj_stem_cache_exists(tb->pcm,tb->frames,dj_stem_quality());
     int di = job->deck_idx;
     Deck *d = &G.decks[di];
     pthread_mutex_lock(&G.ui_mu);
@@ -2784,7 +2735,7 @@ static bool publish_track(LoadJob *job, AudioTrackBuf *tb, bool partial) {
     d->loading = partial;
     d->buffering = partial;
     if (job->buffered) {
-        if (d->grid_edited || d->playing || d->synced) {
+        if (d->grid_edited || (old->bpm>40 && (d->playing || d->synced))) {
             tb->bpm = old->bpm;
             tb->first_beat_sec = old->first_beat_sec;
         }
@@ -3031,6 +2982,7 @@ static void *deck_load_worker(void *arg) {
             G.lib[i].camelot_num = tb->camelot_num;
             G.lib[i].camelot_maj = tb->camelot_maj;
             G.lib[i].duration_sec = (float)frames / (float)DJ_SAMPLE_RATE;
+            refresh_spotify_metadata_locked(&G.lib[i]);
             atomic_fetch_add(&G.lib_gen, 1);
         }
     }
@@ -3108,6 +3060,7 @@ static void scan_dir_recursive(const char *dir, int32_t source, int depth) {
             }
             float est_dur = (float)st.st_size / 32000.0f;
             if (est_dur < 10.0f) est_dur = 180.0f;
+            bool added=false;
             pthread_mutex_lock(&G.data_mu);
             bool dup = false;
             for (int i = 0; i < G.lib_count; i++) {
@@ -3128,9 +3081,12 @@ static void scan_dir_recursive(const char *dir, int32_t source, int depth) {
                 infer_metadata_from_path(full, e->title, sizeof(e->title), e->artist, sizeof(e->artist),
                                          e->genre, sizeof(e->genre), &e->bpm, &e->camelot_num, &e->camelot_maj);
                 e->duration_sec = est_dur;
+                refresh_spotify_metadata_locked(e);
+                added=true;
                 atomic_fetch_add(&G.lib_gen, 1);
             }
             pthread_mutex_unlock(&G.data_mu);
+            if (added && atomic_load(&library_queue.enabled)) dj_queue_analysis(full);
         }
     }
     closedir(dp);
@@ -3568,154 +3524,12 @@ static void *youtube_search_worker(void *arg) {
     return NULL;
 }
 
-static void match_spotify_local_paths(SpotifyEntry *items, int cnt) {
-    for (int i = 0; i < cnt; i++) {
-        if (items[i].local_path[0] && access(items[i].local_path, R_OK) == 0) continue;
-        items[i].local_path[0] = '\0';
-        for (int li = 0; li < G.lib_count; li++) {
-            if (strcasestr(G.lib[li].title, items[i].title) &&
-                (!items[i].artist[0] || strcasestr(G.lib[li].artist, items[i].artist) ||
-                 strcasestr(G.lib[li].title, items[i].artist))) {
-                str_copy(items[i].local_path, sizeof(items[i].local_path), G.lib[li].path);
-                break;
-            }
-        }
-    }
-}
-
-static void *spotify_sync_worker(void *arg) {
-    char *url_arg = (char *)arg;
-    char url_file[DJ_STR_PATH];
-    snprintf(url_file, sizeof(url_file), "%s/spotify_url.txt", G.cache_dir);
-
-    char sync_url[DJ_STR_PATH] = "";
-    if (url_arg && url_arg[0]) {
-        str_copy(sync_url, sizeof(sync_url), url_arg);
-        FILE *wf = fopen(url_file, "w");
-        if (wf) { fprintf(wf, "%s\n", sync_url); fclose(wf); }
-    } else {
-        FILE *rf = fopen(url_file, "r");
-        if (rf) {
-            if (fgets(sync_url, sizeof(sync_url), rf)) {
-                size_t l = strlen(sync_url);
-                while (l > 0 && (sync_url[l - 1] == '\n' || sync_url[l - 1] == '\r')) sync_url[--l] = '\0';
-            }
-            fclose(rf);
-        }
-    }
-
-    char esc_u[DJ_STR_PATH * 2];
-    shell_escape(sync_url, esc_u, sizeof(esc_u));
-
-    char cmd[4096];
-    snprintf(cmd, sizeof(cmd),
-             "python3 -c \""
-             "import sqlite3, subprocess, re, json, os, sys\n"
-             "url_in = sys.argv[1].strip()\n"
-             "sp = os.path.expanduser('~/Library/Application Support/SoFTTSeek/softtseek.db')\n"
-             "rows = []\n"
-             "pname = 'SoFTTSeek Spotify'\n"
-             "seen = set()\n"
-             "if os.path.exists(sp):\n"
-             "  try:\n"
-             "    c = sqlite3.connect('file:' + sp + '?mode=ro', uri=True)\n"
-             "    if not url_in:\n"
-             "      r0 = c.execute('SELECT playlist_url, playlist_name FROM spotify_sync_settings WHERE enabled=1 ORDER BY id DESC LIMIT 1').fetchone()\n"
-             "      if r0 and r0[0]:\n"
-             "        url_in = r0[0]\n"
-             "        if r0[1]: pname = r0[1]\n"
-             "    for r in c.execute('SELECT artist, title, album, COALESCE(duration_ms,0), COALESCE(local_path,\\'\\'), COALESCE(spotify_track_id,\\'\\'), COALESCE(playlist_name,\\'\\') FROM spotify_sync_songs ORDER BY id DESC LIMIT 250'):\n"
-             "      art, tit, alb, dms, lp, tid, pn = r\n"
-             "      if not tit: continue\n"
-             "      if pn and pname == 'SoFTTSeek Spotify': pname = pn\n"
-             "      key = (tit.lower(), (art or '').lower())\n"
-             "      if key in seen: continue\n"
-             "      seen.add(key)\n"
-             "      uri = f'spotify:track:{tid}' if tid else ''\n"
-             "      rows.append((tit, art or 'Spotify', alb or '', round(dms/1000.0,1), lp or '', uri))\n"
-             "  except Exception: pass\n"
-             "if url_in:\n"
-             "  m = re.search(r'(playlist|album|track)[/:]([A-Za-z0-9]+)', url_in)\n"
-             "  if m:\n"
-             "    kind, sid = m.group(1), m.group(2)\n"
-             "    eu = f'https://open.spotify.com/embed/{kind}/{sid}'\n"
-             "    try:\n"
-             "      html = subprocess.check_output(['/usr/bin/curl','-4','--compressed','-fsSL','--max-time','7','-A','Mozilla/5.0',eu], stderr=subprocess.DEVNULL).decode('utf-8','ignore')\n"
-             "      mn = re.search(r'<script id=\\\"__NEXT_DATA__\\\"[^>]*>(.*?)</script>', html, re.S)\n"
-             "      if mn:\n"
-             "        ent = json.loads(mn.group(1)).get('props',{}).get('pageProps',{}).get('state',{}).get('data',{}).get('entity',{})\n"
-             "        if ent.get('name'): pname = ent['name']\n"
-             "        tl = ent.get('trackList', [])\n"
-             "        if not tl and ent.get('type') == 'track':\n"
-             "          arts = ', '.join(a.get('name','') for a in ent.get('artists',[]) if a.get('name'))\n"
-             "          tl = [{'title': ent.get('name',''), 'subtitle': arts, 'duration': ent.get('duration',0), 'uri': ent.get('uri','')}]\n"
-             "        for t in tl:\n"
-             "          tit = (t.get('title') or '').replace('\\\\t',' ').strip()\n"
-             "          art = (t.get('subtitle') or 'Spotify').replace('\\\\xa0',' ').replace('\\\\t',' ').strip()\n"
-             "          dur = round((t.get('duration') or 0)/1000.0, 1)\n"
-             "          uri = (t.get('uri') or '').replace('\\\\t',' ')\n"
-             "          if not tit: continue\n"
-             "          key = (tit.lower(), art.lower())\n"
-             "          if key in seen: continue\n"
-             "          seen.add(key)\n"
-             "          rows.append((tit, art, pname, dur, '', uri))\n"
-             "    except Exception: pass\n"
-             "print('PLAYLIST\\t' + pname.replace('\\\\t',' '))\n"
-             "for tit, art, alb, dur, lp, uri in rows[:256]:\n"
-             "  print(f'{tit}\\\\t{art}\\\\t{alb}\\\\t{dur}\\\\t{lp}\\\\t{uri}')\n"
-             "\" %s 2>/dev/null",
-             esc_u);
-
-    SpotifyEntry tmp[DJ_MAX_SPOTIFY];
-    int cnt = 0;
-    char pname[DJ_STR_SHORT] = "Spotify Sync";
-    FILE *fp = popen(cmd, "r");
-    if (fp) {
-        char line[2048];
-        while (fgets(line, sizeof(line), fp)) {
-            size_t l = strlen(line);
-            while (l > 0 && (line[l - 1] == '\n' || line[l - 1] == '\r')) line[--l] = '\0';
-            if (strncmp(line, "PLAYLIST\t", 9) == 0) {
-                if (line[9]) str_copy(pname, sizeof(pname), line + 9);
-                continue;
-            }
-            if (cnt >= DJ_MAX_SPOTIFY) continue;
-            char *p1 = strchr(line, '\t'); if (!p1) continue; *p1++ = '\0';
-            char *p2 = strchr(p1, '\t');   if (!p2) continue; *p2++ = '\0';
-            char *p3 = strchr(p2, '\t');   if (!p3) continue; *p3++ = '\0';
-            char *p4 = strchr(p3, '\t');   if (!p4) continue; *p4++ = '\0';
-            char *p5 = strchr(p4, '\t');   if (!p5) continue; *p5++ = '\0';
-            memset(&tmp[cnt], 0, sizeof(tmp[cnt]));
-            str_copy(tmp[cnt].title, sizeof(tmp[cnt].title), line);
-            str_copy(tmp[cnt].artist, sizeof(tmp[cnt].artist), p1);
-            str_copy(tmp[cnt].album, sizeof(tmp[cnt].album), p2);
-            tmp[cnt].duration_sec = (float)atof(p3);
-            if (tmp[cnt].duration_sec <= 1.0f) tmp[cnt].duration_sec = 180.0f;
-            str_copy(tmp[cnt].local_path, sizeof(tmp[cnt].local_path), p4);
-            str_copy(tmp[cnt].uri, sizeof(tmp[cnt].uri), p5);
-            cnt++;
-        }
-        pclose(fp);
-    }
-
-    pthread_mutex_lock(&G.data_mu);
-    match_spotify_local_paths(tmp, cnt);
-    memcpy(G.spotify_tracks, tmp, (size_t)cnt * sizeof(SpotifyEntry));
-    G.spotify_count = cnt;
-    G.spotify_syncing = false;
-    str_copy(G.spotify_playlist, sizeof(G.spotify_playlist), pname);
-    if (sync_url[0]) str_copy(G.spotify_url, sizeof(G.spotify_url), sync_url);
-    if (cnt > 0) {
-        snprintf(G.spotify_status, sizeof(G.spotify_status), "%s · %d tracks synced", pname, cnt);
-    } else {
-        str_copy(G.spotify_status, sizeof(G.spotify_status),
-                 sync_url[0] ? "Could not read public Spotify playlist URL" : "Paste a Spotify playlist/album/track URL or sync in SoFTTSeek");
-    }
-    atomic_fetch_add(&G.spotify_gen, 1);
-    pthread_mutex_unlock(&G.data_mu);
-
-    free(url_arg);
-    return NULL;
+// No file I/O or library snapshot while the caller holds data_mu.
+extern void dj_spotify_library_changed(void);
+extern void dj_spotify_start(void);
+static void refresh_spotify_metadata_locked(const LibraryEntry *entry) {
+    (void)entry;
+    dj_spotify_library_changed();
 }
 
 static void find_exec_bin(const char *cands[], char *dst, size_t cap, const char *fallback) {
@@ -3878,11 +3692,7 @@ int32_t dj_init(void) {
     G.yt_count = 0;
     str_copy(G.yt_status, sizeof(G.yt_status), "Type to search YouTube or paste URL");
 
-    G.spotify_syncing = true;
-    str_copy(G.spotify_status, sizeof(G.spotify_status), "Checking Spotify / SoFTTSeek sync...");
-    pthread_t th_sp;
-    pthread_create(&th_sp, NULL, spotify_sync_worker, NULL);
-    pthread_detach(th_sp);
+    dj_spotify_start();
 
     G_inited = true;
     return G.audio_running ? 1 : 0;
@@ -4342,7 +4152,7 @@ void dj_deck_scale_bpm(int32_t deck, float factor) {
     Deck *d = &G.decks[deck];
     if (d->active && d->active->bpm > 20.0f) {
         float nb = d->active->bpm * factor;
-        if (nb >= 45.0f && nb <= 220.0f) {
+        if (nb >= 41.0f && nb <= 400.0f) {
             d->active->bpm = roundf(nb * 100.0f) / 100.0f;
             d->grid_edited = true;
             new_bpm = d->active->bpm;
@@ -4357,6 +4167,7 @@ void dj_deck_scale_bpm(int32_t deck, float factor) {
         for (int i = 0; i < G.lib_count; i++) {
             if (strcmp(G.lib[i].path, path_copy) == 0) {
                 G.lib[i].bpm = new_bpm;
+                refresh_spotify_metadata_locked(&G.lib[i]);
                 atomic_fetch_add(&G.lib_gen, 1);
             }
         }
@@ -4637,41 +4448,17 @@ void dj_yt_search(const char *query) {
     pthread_mutex_unlock(&G.data_mu);
 }
 
-void dj_spotify_sync(const char *url) {
-    pthread_mutex_lock(&G.data_mu);
-    if (G.spotify_syncing) { pthread_mutex_unlock(&G.data_mu); return; }
-    G.spotify_syncing = true;
-    str_copy(G.spotify_status, sizeof(G.spotify_status), "Syncing Spotify tracks...");
-    pthread_mutex_unlock(&G.data_mu);
-    pthread_t th;
-    pthread_create(&th, NULL, spotify_sync_worker, url && url[0] ? strdup(url) : NULL);
-    pthread_detach(th);
-}
-
-void dj_deck_load_spotify(int32_t deck, int32_t idx) {
-    if (deck < 0 || deck >= DJ_DECKS) return;
-    SpotifyEntry entry;
-    pthread_mutex_lock(&G.data_mu);
-    if (idx < 0 || idx >= G.spotify_count) {
-        pthread_mutex_unlock(&G.data_mu);
-        return;
-    }
-    entry = G.spotify_tracks[idx];
-    pthread_mutex_unlock(&G.data_mu);
-
-    if (entry.local_path[0] && access(entry.local_path, R_OK) == 0) {
-        dj_deck_load_file(deck, entry.local_path, entry.title, entry.artist, "Spotify Local");
-        return;
-    }
-
+void dj_load_spotify_saved(int32_t deck, const char *title, const char *artist) {
+    if (deck < 0 || deck >= DJ_DECKS || !title || !title[0]) return;
+    if (!artist) artist = "";
     LoadJob *job = calloc(1, sizeof *job);
     if (!job) return;
     job->deck_idx = deck;
-    str_copy(job->title, sizeof(job->title), entry.title);
-    str_copy(job->artist, sizeof(job->artist), entry.artist);
+    str_copy(job->title, sizeof(job->title), title);
+    str_copy(job->artist, sizeof(job->artist), artist);
     str_copy(job->genre, sizeof(job->genre), "Spotify");
     job->is_youtube = true;
-    snprintf(job->yt_search_query, sizeof(job->yt_search_query), "%s %s", entry.artist, entry.title);
+    snprintf(job->yt_search_query, sizeof(job->yt_search_query), "%s %s", artist, title);
     start_deck_load(job);
 }
 
@@ -4707,7 +4494,11 @@ void dj_lib_add_local_file(const char *path) {
                                  e->genre, sizeof(e->genre), &e->bpm, &e->camelot_num, &e->camelot_maj);
         e->duration_sec = (float)st.st_size / 32000.0f;
         if (e->duration_sec < 10.0f) e->duration_sec = 180.0f;
+        refresh_spotify_metadata_locked(e);
         atomic_fetch_add(&G.lib_gen, 1);
+        pthread_mutex_unlock(&G.data_mu);
+        if (atomic_load(&library_queue.enabled)) dj_queue_analysis(path);
+        return;
     }
     pthread_mutex_unlock(&G.data_mu);
 }
@@ -4994,32 +4785,6 @@ uint64_t dj_yt_status(uint8_t *dst, size_t cap) {
     return copy_str_out(G.yt_status, dst, cap);
 }
 
-int32_t dj_spotify_count(void) { return G.spotify_count; }
-uint64_t dj_spotify_gen(void) { return atomic_load_explicit(&G.spotify_gen, memory_order_relaxed); }
-int32_t dj_spotify_syncing(void) { return G.spotify_syncing ? 1 : 0; }
-float dj_spotify_dur(int32_t idx) { return (idx >= 0 && idx < G.spotify_count) ? G.spotify_tracks[idx].duration_sec : 0.0f; }
-uint64_t dj_spotify_title(int32_t idx, uint8_t *dst, size_t cap) {
-    return (idx >= 0 && idx < G.spotify_count) ? copy_str_out(G.spotify_tracks[idx].title, dst, cap) : 0;
-}
-uint64_t dj_spotify_artist(int32_t idx, uint8_t *dst, size_t cap) {
-    return (idx >= 0 && idx < G.spotify_count) ? copy_str_out(G.spotify_tracks[idx].artist, dst, cap) : 0;
-}
-uint64_t dj_spotify_album(int32_t idx, uint8_t *dst, size_t cap) {
-    return (idx >= 0 && idx < G.spotify_count) ? copy_str_out(G.spotify_tracks[idx].album, dst, cap) : 0;
-}
-uint64_t dj_spotify_local_path(int32_t idx, uint8_t *dst, size_t cap) {
-    return (idx >= 0 && idx < G.spotify_count) ? copy_str_out(G.spotify_tracks[idx].local_path, dst, cap) : 0;
-}
-uint64_t dj_spotify_uri(int32_t idx, uint8_t *dst, size_t cap) {
-    return (idx >= 0 && idx < G.spotify_count) ? copy_str_out(G.spotify_tracks[idx].uri, dst, cap) : 0;
-}
-uint64_t dj_spotify_status(uint8_t *dst, size_t cap) {
-    return copy_str_out(G.spotify_status, dst, cap);
-}
-uint64_t dj_spotify_playlist_name(uint8_t *dst, size_t cap) {
-    return copy_str_out(G.spotify_playlist, dst, cap);
-}
-
 uint64_t dj_mi_snapshot(void) {
     pthread_mutex_lock(&G.data_mu);
     if (G.mi_shown_generation != G.mi_generation) {
@@ -5160,3 +4925,57 @@ uint64_t dj_ota_status(uint8_t *dst, size_t cap) {
 }
 
 #include "performance.h"
+
+// Runs only on a background analysis queue. Use the same decoder and sample
+// fingerprint as a deck so corrections follow a file after a rename.
+bool dj_analyze_local(const char *path,TempoInfo *info) {
+    if (!path || path[0]!='/' || strlen(path)>=DJ_STR_PATH || !info ||
+        !atomic_load(&library_queue.enabled)) return false;
+    uint64_t frames=0;
+    float *pcm=decode_file_ffmpeg(path,&frames);
+    if (!pcm || frames<100) { free(pcm); return false; }
+    AudioTrackBuf *tb=prepare_track(&(LoadJob){0},path,pcm,frames);
+    if (!tb) return false;
+    library_read(tb);
+    *info=(TempoInfo){.bpm=tb->bpm,.offset=tb->first_beat_sec,
+        .duration=(double)frames/DJ_SAMPLE_RATE,.key=tb->camelot_num,.major=tb->camelot_maj};
+    str_copy(info->path,sizeof info->path,path);
+    str_copy(info->fingerprint,sizeof info->fingerprint,tb->library_id);
+    track_buf_release(tb);
+    return info->fingerprint[0]!=0;
+}
+
+void dj_apply_analysis(const TempoInfo *info,bool updateDecks) {
+    if (!info || !atomic_load(&library_queue.enabled)) return;
+    if (updateDecks) {
+        pthread_mutex_lock(&G.audio_mu);
+        for (int i=0;i<DJ_DECKS;i++) {
+            Deck *d=&G.decks[i];
+            AudioTrackBuf *t=d->active;
+            if (!t || strcmp(t->library_id,info->fingerprint)) continue;
+            t->bpm=info->bpm;
+            t->first_beat_sec=info->offset;
+            d->grid_edited=t->library_grid=info->locked;
+            // SQLite was updated by the editor before this call. Keep the
+            // render observer from writing a new empty marker on unlock.
+            library_decks[i].marks.item[LIB_GRID]=library_marks(d).item[LIB_GRID];
+            if (d->synced) d->synced=false;
+            release_followers(i);
+            sync_deck_atomics(d);
+        }
+        pthread_mutex_unlock(&G.audio_mu);
+    }
+    pthread_mutex_lock(&G.data_mu);
+    for (int i=0;i<G.lib_count;i++) {
+        LibraryEntry *e=&G.lib[i];
+        if (strcmp(e->path,info->path)) continue;
+        e->bpm=info->bpm;
+        e->camelot_num=info->key;
+        e->camelot_maj=info->major;
+        e->duration_sec=info->duration;
+        refresh_spotify_metadata_locked(e);
+        atomic_fetch_add(&G.lib_gen,1);
+        break;
+    }
+    pthread_mutex_unlock(&G.data_mu);
+}

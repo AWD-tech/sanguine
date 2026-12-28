@@ -4,6 +4,11 @@ namespace blood_dj
 
 pub struct TrackInfo {
     pub index: i32
+    pub kind: i32 = 0
+    pub uri: str = ""
+    pub video_id: str = ""
+    pub ref: str = ""
+    pub color: i32 = 0
     pub title: str
     pub artist: str
     pub genre: str

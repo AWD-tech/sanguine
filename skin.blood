@@ -215,3 +215,9 @@ test "control symbols contrast with the actual fill even on inverted hover and a
         }
     }
 }
+
+pub fn selection_fill(skin: Skin, row: ui.Color) -> ui.Color {
+    let bg = lightness(row)
+    if ratio(bg, lightness(skin.sel_blue)) >= 3.0 { return skin.sel_blue }
+    if bg > 0.179 { ui.Color.srgb(8, 33, 81, 1.0) } else { ui.Color.srgb(127, 213, 255, 1.0) }
+}

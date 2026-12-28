@@ -90,11 +90,13 @@ static void stem_tests(void) {
         parts[i]=calloc(1,bytes);
         for(int j=0;j<t->frames*2;j++) parts[i][j]=t->pcm[j]*(i+1)*.1f;
     }
-    assert(dj_stem_cache_save(t->pcm,t->frames,parts));
+    assert(dj_stem_cache_save(t->pcm,t->frames,parts,STEM_STANDARD));
+    assert(!dj_stem_cache_exists(t->pcm,t->frames,STEM_ENHANCED));
+    assert(!dj_stem_cache_load(t->pcm,t->frames,parts,STEM_FINE_TUNED));
     t->pcm[0]=.1234f;
-    assert(!dj_stem_cache_load(t->pcm,t->frames,parts));
+    assert(!dj_stem_cache_load(t->pcm,t->frames,parts,STEM_STANDARD));
     t->pcm[0]=0;
-    assert(dj_stem_cache_load(t->pcm,t->frames,parts));
+    assert(dj_stem_cache_load(t->pcm,t->frames,parts,STEM_STANDARD));
     dj_fx_auto_stems(1);
     LoadJob job={.deck_idx=2,.request=G.deck_request[2]};
     assert(publish_track(&job,t,false));
@@ -165,6 +167,34 @@ static void repeated_loads(void) {
     assert(dj_stem_status(0)==0 && !G.decks[0].active->parts[0]);
 }
 
+static int prepare_progress(void *ctx,int status) {
+    assert(status==STEM_STARTING);
+    ++*(int *)ctx;
+    return 1;
+}
+
+static void library_prepare(void) {
+    char path[DJ_STR_PATH];
+    snprintf(path,sizeof path,"%s/local test.wav",getenv("HOME"));
+    FILE *f=fopen(path,"wb");
+    int16_t data[4096]={0};
+    for (int i=0;i<4096;i++) data[i]=(int16_t)(1200*sin(i*.1));
+    assert(f && write_wav_header(f,sizeof data));
+    assert(fwrite(data,1,sizeof data,f)==sizeof data && !fclose(f));
+    uint64_t frames=0;
+    float *pcm=decode_file_ffmpeg(path,&frames);
+    assert(pcm && frames==2048 && dj_stem_cache_has_space(frames));
+    float *parts[3]={pcm,pcm,pcm};
+    assert(dj_stem_cache_save(pcm,frames,parts,STEM_ENHANCED));
+    free(pcm);
+    int calls=0;
+    AudioTrackBuf *tracks[DJ_DECKS];
+    for(int i=0;i<DJ_DECKS;i++) tracks[i]=G.decks[i].active;
+    assert(dj_stem_cache_file(path,STEM_ENHANCED,prepare_progress,&calls)==100);
+    assert(calls==1);
+    for(int i=0;i<DJ_DECKS;i++) assert(tracks[i]==G.decks[i].active);
+}
+
 extern void exercise_panel(void);
 int main(void) {
     pthread_mutex_init(&G.audio_mu,NULL);
@@ -199,6 +229,7 @@ int main(void) {
     stem_tests();
     if(getenv("SANGUINE_PANEL_TEST")) exercise_panel();
     repeated_loads();
+    library_prepare();
     track_buf_release(undo_load.track);
     for(int i=0;i<DJ_DECKS;i++) {
         track_buf_release(G.decks[i].active);

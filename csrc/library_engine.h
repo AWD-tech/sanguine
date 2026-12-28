@@ -100,6 +100,7 @@ static LibraryRecall library_read(AudioTrackBuf *tb) {
         pthread_mutex_lock(&G.data_mu);
         for (int i=0;i<G.lib_count;i++) if (!strcmp(G.lib[i].path,tb->path)) {
             G.lib[i].bpm=grid.a;
+            refresh_spotify_metadata_locked(&G.lib[i]);
             atomic_fetch_add(&G.lib_gen,1);
             break;
         }

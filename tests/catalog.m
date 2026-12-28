@@ -2,6 +2,8 @@
 #import "../csrc/catalog.m"
 #import <assert.h>
 static NSString *file;
+static int localBPM=126;
+void dj_load_spotify_saved(int deck,const char *title,const char *artist) { abort(); }
 static int assigned=-1, remote=-1;
 void dj_assign_local(int i,const char *path,const char *name) { assigned=i; assert([file isEqual:@(path)]); }
 void dj_restore_remote_pad(int i,const char *path,const char *name) { remote=i; }
@@ -11,11 +13,15 @@ int dj_deck_is_playing(int d) { return 0; }
 int dj_deck_is_loading(int d) { return 0; }
 int dj_library_snapshot(LibraryTrack *items,int capacity) {
     assert(capacity>0);
+    items->bpm=localBPM;
+    items->key=9;
+    items->major=1;
     strcpy(items->title,"A, B");
     strcpy(items->artist,"Example");
     strcpy(items->path,file.UTF8String);
     return 1;
 }
+#import "sync.m"
 int main(void) { @autoreleasepool {
     NSString *folder=@(getenv("HOME"));
     file=[folder stringByAppendingPathComponent:@"music.wav"];
@@ -25,6 +31,12 @@ int main(void) { @autoreleasepool {
     assert([body writeToURL:url atomically:YES encoding:NSUTF8StringEncoding error:nil]);
     NSArray *rows=resolveSongs(readPlaylist(url));
     assert(rows.count==2 && [rows[0][@"path"] isEqual:file] && ![rows[1][@"path"] length]);
+    assert([rows[0][@"uri"] isEqual:@"spotify:track:one"] && [rows[0][@"kind"] intValue]==2);
+    body=@"Track Name,Artist Name(s),Track URI,Tempo,Key,Mode,Duration (ms),Genres\nFirst,A,spotify:track:one,134,0,1,123000,House\nNext,B,spotify:track:two,101,9,0,121000,Pop";
+    assert([body writeToURL:url atomically:YES encoding:NSUTF8StringEncoding error:nil]);
+    rows=resolveSongs(readPlaylist(url));
+    assert([rows[0][@"bpm"] intValue]==134 && [rows[0][@"key"] isEqual:@"8B"] && [rows[1][@"key"] isEqual:@"8A"]);
+    assert([rows[0][@"duration"] intValue]==123 && [rows[1][@"genre"] isEqual:@"Pop"]);
     url=[NSURL fileURLWithPath:[folder stringByAppendingPathComponent:@"list.m3u8"]];
     assert([@"#EXTM3U\n#EXTINF:1,Tester - Song\nmusic.wav\nhttps://example.invalid/audio.mp3" writeToURL:url atomically:YES encoding:NSUTF8StringEncoding error:nil]);
     rows=readPlaylist(url);
@@ -41,5 +53,6 @@ int main(void) { @autoreleasepool {
     dj_save_sample(15,1,"https://example.invalid/not-a-sound.mp3","Unknown host");
     dj_restore_banks();
     assert(assigned==31 && remote==16);
+    testSync();
     puts("PASS CSV, M3U8, Music XML, local matching and sampler bank persistence");
 } }
