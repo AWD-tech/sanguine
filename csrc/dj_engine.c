@@ -30,7 +30,7 @@
 #include "stems.h"
 #include "fx_api.h"
 
-#define DJ_APP_VERSION "0.6.0"
+#define DJ_APP_VERSION "0.6.1"
 #define DJ_ENV_BLOCK 64
 #define DJ_OTA_MANIFEST_URL "https://raw.githubusercontent.com/AWD-tech/sanguine/main/ota/manifest.json"
 
@@ -309,6 +309,7 @@ typedef struct AudioTrackBuf {
     float norm_peak;      /* 99.5th percentile peak for PCM-direct scrolling rendering */
     float bpm;            /* 0.01 BPM internal precision */
     float first_beat_sec;
+    float pending_bpm, pending_first_beat_sec; // Full analysis waiting for live sync/loop release.
     int32_t camelot_num;
     int32_t camelot_maj;
     char title[DJ_STR_SHORT];
@@ -708,8 +709,23 @@ static inline void begin_deck_xfade(Deck *d, double new_pos) {
 /* Sync wait-free atomic UI mirrors after audio/control state updates */
 #include "library_engine.h"
 
+static bool grid_in_use(const Deck *d) {
+    if (d->synced || d->loop_active || d->fx.rolling) return true;
+    for (int i=0;i<DJ_DECKS;i++)
+        if (G.decks[i].synced && G.decks[i].sync_source==d-G.decks) return true;
+    return false;
+}
+
 static inline void sync_deck_atomics(Deck *d) {
     library_observe(d);
+    AudioTrackBuf *t=d->active;
+    if (t && t->pending_bpm>0 && (d->grid_edited || !grid_in_use(d))) {
+        if (!d->grid_edited) {
+            t->bpm=t->pending_bpm;
+            t->first_beat_sec=t->pending_first_beat_sec;
+        }
+        t->pending_bpm=0;
+    }
     sync_stems(d);
     atomic_store_explicit(&d->a_playing, d->playing, memory_order_relaxed);
     atomic_store_explicit(&d->a_loading, d->loading, memory_order_relaxed);
@@ -859,7 +875,11 @@ static void infer_metadata_from_path(const char *path, char *title, size_t tsz,
     char *savep = NULL;
     for (char *tok = strtok_r(tokbuf, " _-()[]", &savep); tok; tok = strtok_r(NULL, " _-()[]", &savep)) {
         size_t l = strlen(tok);
-        if ((l == 2 || l == 3) && (tok[l - 1] == 'A' || tok[l - 1] == 'B' || tok[l - 1] == 'a' || tok[l - 1] == 'b')) {
+        if (l>=5 && !strcasecmp(tok+l-3,"bpm") && isdigit((unsigned char)tok[0])) {
+            char *end=NULL;
+            double bpm=strtod(tok,&end);
+            if (end==tok+l-3 && bpm>=60 && bpm<=200) *bpm_out=(float)bpm;
+        } else if ((l == 2 || l == 3) && (tok[l - 1] == 'A' || tok[l - 1] == 'B' || tok[l - 1] == 'a' || tok[l - 1] == 'b')) {
             int n = atoi(tok);
             if (n >= 1 && n <= 12 && isdigit((unsigned char)tok[0])) {
                 *cam_num = n;
@@ -1141,7 +1161,13 @@ static void analyze_track_dsp(AudioTrackBuf *tb) {
             if (w_len_k > 18000) w_len_k = 18000;
             if (w_len_k > 800) {
                 float detected=estimate_tempo(tempo_flux+w_start_k,(int)w_len_k);
-                if (detected>0) tb->bpm=detected;
+                // A tempo tag can disambiguate a metrical octave (e.g. an
+                // isolated stem). Keep the measured timing, not a rounded tag.
+                if (detected>0) {
+                    if (tb->bpm>0 && fabsf(tb->bpm-2*detected)<.25f) detected*=2;
+                    else if (tb->bpm>0 && fabsf(tb->bpm-.5f*detected)<.25f) detected*=.5f;
+                    tb->bpm=detected;
+                }
                 /* 4-Beat Bar-1 Kick-Downbeat Phase Comb + Median Transient Attack Alignment! */
                 double bpm_d = (double)(tb->bpm > 40.0f ? tb->bpm : 120.0f);
                 double beat_hops = 12000.0 / bpm_d;
@@ -2708,6 +2734,8 @@ static void release_followers(int source) {
 }
 
 static bool publish_track(LoadJob *job, AudioTrackBuf *tb, bool partial) {
+    // Keep short previews playable without publishing an intro-only guess.
+    if (partial && tb->frames < 10*DJ_SAMPLE_RATE) tb->bpm=0;
     LibraryRecall recall = library_read(tb);
     bool auto_stems=!partial && !job->is_youtube && atomic_load(&auto_prepare_stems);
     // Probe saved analysis on the loader thread, before taking any engine lock.
@@ -2735,7 +2763,13 @@ static bool publish_track(LoadJob *job, AudioTrackBuf *tb, bool partial) {
     d->loading = partial;
     d->buffering = partial;
     if (job->buffered) {
-        if (d->grid_edited || (old->bpm>40 && (d->playing || d->synced))) {
+        // A provisional grid must not stick just because playback began
+        // during buffering. Keep live sync pairs and active loops stable.
+        if (d->grid_edited || (old->bpm>40 && (grid_in_use(d) || (partial && d->playing) || tb->bpm<=40))) {
+            if (!partial && !d->grid_edited && tb->bpm>40) {
+                tb->pending_bpm=tb->bpm;
+                tb->pending_first_beat_sec=tb->first_beat_sec;
+            }
             tb->bpm = old->bpm;
             tb->first_beat_sec = old->first_beat_sec;
         }
@@ -4954,6 +4988,7 @@ void dj_apply_analysis(const TempoInfo *info,bool updateDecks) {
             AudioTrackBuf *t=d->active;
             if (!t || strcmp(t->library_id,info->fingerprint)) continue;
             t->bpm=info->bpm;
+            t->pending_bpm=0;
             t->first_beat_sec=info->offset;
             d->grid_edited=t->library_grid=info->locked;
             // SQLite was updated by the editor before this call. Keep the

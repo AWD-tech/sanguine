@@ -378,7 +378,7 @@ pub struct AppState {
     pub shot_taken: bool = false
 
     // OTA Beta Auto-Updater State
-    pub app_version: str = "0.6.0"
+    pub app_version: str = "0.6.1"
     pub ota_state: i32 = 0
     pub ota_latest_ver: str = ""
     pub ota_status: str = ""
@@ -653,6 +653,21 @@ priv fn poll_deck(d: i32, mut ui_d: DeckUi, slow: bool) needs { DjNative } {
     }
 }
 
+// Search results don't carry tempo. Only copy completed measurements for
+// the same video, never another mix with a similar title or the deck pitch.
+priv fn refresh_youtube_bpms(mut s: AppState) {
+    for d in 0..4 {
+        let deck = s.decks[d]
+        if !deck.has_track || deck.loading || deck.bpm <= 40.0 || deck.genre != "YouTube" { continue }
+        for i in 0..s.yt_results.len() {
+            let id = s.yt_results[i].video_id
+            if id.len() == 11 && deck.path.contains("/yt/${id}.") {
+                s.yt_results[i].bpm = deck.bpm
+            }
+        }
+    }
+}
+
 priv fn rebuild_suggestions_if_needed(mut s: AppState) {
     if !s.suggest_manual_ref {
         if s.decks[s.deck_base.to_u64()].playing && !s.decks[s.deck_base.to_u64() + 1].playing {
@@ -859,6 +874,7 @@ pub fn poll_engine(mut s: AppState) needs { DjNative } {
 
     s.cue_mode = DjNative.dj_cue_mode()
     for i in 0..4 { poll_deck(i.to_i32(), mut s.decks[i], slow_poll) }
+    if slow_poll && s.yt_results.len() > 0 { refresh_youtube_bpms(mut s) }
 
     s.master_vu_l = DjNative.dj_master_vu(0)
     s.master_vu_r = DjNative.dj_master_vu(1)
@@ -1930,6 +1946,24 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
             s.status_banner = "Auditioning MyInstants sound..."
         }
     }
+}
+
+test "YouTube tempo follows the measured video, not a title match or playback speed" {
+    let s = init_state()
+    for id in ["abcdefghijk", "lmnopqrstuv"] {
+        s.yt_results.push(TrackInfo {
+            index: 10000, title: "Same title", artist: "Test", genre: "YouTube", source: 2,
+            video_id: id.clone(), path: "", duration_sec: 125.0, bpm: 0.0, cam_num: 0, cam_maj: 0,
+        })
+    }
+    s.decks[3] = DeckUi { has_track: true, loading: true, path: "/cache/yt/lmnopqrstuv.m4a",
+        genre: "YouTube", bpm: 61.0, pitch: 0.1 }
+    refresh_youtube_bpms(mut s)
+    assert s.yt_results[1].bpm == 0.0
+    s.decks[3].loading = false
+    s.decks[3].bpm = 122.0
+    refresh_youtube_bpms(mut s)
+    assert s.yt_results[0].bpm == 0.0 && s.yt_results[1].bpm == 122.0
 }
 
 test "mute restores the precise level even for quiet and silent pads" {

@@ -16,6 +16,33 @@ static double tempo_at(const float *acf,double lag) {
     return acf[i]+(lag-i)*(acf[i+1]-acf[i]);
 }
 
+// A loud backbeat can win the bar score at half speed. Check the intervening
+// beats AND the offbeats of the faster grid. A slow track with ordinary eighth
+// notes has the former but not the latter. Subtract nearby off-grid energy
+// so sustained sounds and broadband noise don't vote for either pulse.
+static bool tempo_faster_grid(const float *acf,int limit,double period) {
+    double bpm=12000/period;
+    if (bpm>100.05 || limit<800) return false; // Need at least eight seconds.
+    double whole=0,half=0,off=0;
+    int nw=0,nh=0,no=0,peaks=0;
+    for (int i=1;i<=8;i++) {
+        double lag=period*i/4;
+        if (lag+7>=limit) break;
+        double background=.5*(tempo_at(acf,lag-7)+tempo_at(acf,lag+7));
+        double peak=fmax(0,tempo_at(acf,lag)-fmax(0,background));
+        if (i%4==0) { whole+=peak; nw++; }
+        else if (i%2==0) { half+=peak; nh++; }
+        else { off+=peak; no++; peaks+=peak>.05; }
+    }
+    if (!nw || !nh || !no || peaks<2) return false;
+    // Demand stronger evidence as the alternative approaches 200 BPM,
+    // where ordinary syncopation at 90–100 is much more common.
+    double fast=fmin(1,fmax(0,(bpm-75)/15));
+    double reference=whole/nw;
+    return half/nh > fmax(.055,reference*(.35+.45*fast)) &&
+           off/no > fmax(.05,reference*(.22+.23*fast));
+}
+
 static float estimate_tempo(const float *onsets,int n) {
     if (n<800) return 0;
     float *x=calloc(n,sizeof *x);
@@ -40,7 +67,7 @@ static float estimate_tempo(const float *onsets,int n) {
     enum { MAX_LAG=1602 };
     float acf[MAX_LAG+1]={0};
     int limit=n/2 < MAX_LAG ? n/2 : MAX_LAG;
-    for (int lag=58;lag<=limit;lag++) acf[lag]=tempo_correlation(x,n,lag);
+    for (int lag=22;lag<=limit;lag++) acf[lag]=tempo_correlation(x,n,lag);
     static const int beats[]={1,2,3,4,6,8};
     static const float weights[]={1,.8,.45,.85,.42,.6};
     double best=0,period=0;
@@ -73,6 +100,7 @@ static float estimate_tempo(const float *onsets,int n) {
         period=(peak+(den>1e-8 ? .5*(right-left)/den : 0))/span;
     }
     free(x);
+    if (tempo_faster_grid(acf,limit,period)) period*=.5;
     double bpm=12000.0/period;
     if (bpm<59.9 || bpm>200.1) return 0;
     if (fabs(bpm-round(bpm))<.035) bpm=round(bpm);

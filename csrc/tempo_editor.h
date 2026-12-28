@@ -10,7 +10,7 @@ static sqlite3_int64 fileTime(struct stat st) {
 // The original measurement is always separate from a manual grid. The grid
 // is keyed by the audio fingerprint, so it survives rescans and file moves.
 static bool readMeasurement(NSString *path,struct stat st,TempoInfo *t) {
-    sqlite3_stmt *s=prepare("SELECT audio,bpm,beat,duration,camelot,major FROM analysis_v1 "
+    sqlite3_stmt *s=prepare("SELECT audio,bpm,beat,duration,camelot,major FROM analysis_v2 "
                             "WHERE path=? AND bytes=? AND mtime=?");
     if (!s) return false;
     bindText(s,1,path);
@@ -29,7 +29,7 @@ static bool readMeasurement(NSString *path,struct stat st,TempoInfo *t) {
 }
 
 static void writeMeasurement(NSString *path,struct stat st,TempoInfo t) {
-    sqlite3_stmt *s=prepare("INSERT OR REPLACE INTO analysis_v1 VALUES(?,?,?,?,?,?,?,?,?)");
+    sqlite3_stmt *s=prepare("INSERT OR REPLACE INTO analysis_v2 VALUES(?,?,?,?,?,?,?,?,?)");
     if (!s) return;
     bindText(s,1,path);
     sqlite3_bind_text(s,2,t.fingerprint,-1,SQLITE_STATIC);
