@@ -1,6 +1,6 @@
 {
-  "version": "0.6.0",
-  "url": "https://github.com/AWD-tech/sanguine/releases/download/v0.6.0/Sanguine-macOS-arm64.zip",
-  "sha256": "0150c6f379140ecd91568be46e9328d572059051994e99d6bbfd129507531482",
-  "notes": "Mixed playlists, track menus and selection, sync progress, BPM editing and locks, High Quality stems and green update alerts. HTDemucs FT is experimental. Finish your set before updating."
+  "version": "0.6.1",
+  "url": "https://github.com/AWD-tech/sanguine/releases/download/v0.6.1/Sanguine-macOS-arm64.zip",
+  "sha256": "a77835a20a9b64042246b12a7c8c126a73b1aee037c6e135b185a7564d33d464",
+  "notes": "Improved BPM detection and YouTube tempo display. Right-click a Spotify or YouTube track to edit BPM and key. Corrections survive sync. Finish your set before updating."
 }
