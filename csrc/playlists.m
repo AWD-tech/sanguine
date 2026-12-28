@@ -309,6 +309,22 @@ int dj_list_manage(int i) {
     }
     return -1;
 }
+// Dual Browse uses the same metadata corrections as the main track list.
+NSDictionary *dj_browser_row(NSDictionary *row) {
+    openLists();
+    NSString *ref=identity(row);
+    NSDictionary *details=edits[ref], *mix=edits[mixID(ref,row[@"uri"])];
+    if (!details && !mix) return row;
+    NSMutableDictionary *next=row.mutableCopy;
+    if (details) [next addEntriesFromDictionary:details];
+    if (mix) [next addEntriesFromDictionary:mix];
+    return next;
+}
+NSArray *dj_browser_lists(void) { openLists(); return [lists copy]; }
+extern void dj_browse_track(NSDictionary *) __attribute__((weak_import));
+extern int dj_mix_enqueue(const char *,const char *,const char *,const char *) __attribute__((weak_import));
+extern void dj_open_mix(void) __attribute__((weak_import));
+
 int dj_track_menu(int active,int tempo) {
     NSDictionary *r=selection.firstObject;
     if (!r) return 0;
@@ -331,6 +347,7 @@ int dj_track_menu(int active,int tempo) {
         for (int i=0;i<lists.count;i++) item(sub,lists[i][@"name"],100+i,owner);
     }
     if (single) {
+        if (dj_browse_track) item(m,@"Find Matches in Dual Browse…",18,owner);
         item(m,@"Edit Track Info…",11,owner);
         item(m,allowTempo ? @"Edit BPM & Key…" : @"Edit Key…",17,owner);
     }
@@ -339,6 +356,7 @@ int dj_track_menu(int active,int tempo) {
     for(int i=0;i<names.count;i++) item(colors,names[i],20+i,owner);
     BOOL allLocal=YES;
     for (NSDictionary *row in selection) if (![row[@"path"] length]) { allLocal=NO; break; }
+    if (allLocal && dj_mix_enqueue && dj_open_mix) item(m,@"Queue for Automix",19,owner);
     if (!single && allLocal) {
         item(m,@"Reanalyse Selected Tracks",13,owner);
         item(m,@"Prepare Stems for Selection",14,owner);
@@ -362,6 +380,23 @@ int dj_track_menu(int active,int tempo) {
         case 11: {
             NSArray *v=prompt(@"Edit track in Sanguine",@[@"Title",@"Artist",@"Genre"],@[r[@"title"],r[@"artist"],r[@"genre"]]);
             if (v) updateAttrs(@{@"title":v[0],@"artist":v[1],@"genre":v[2]});
+            break;
+        }
+        case 18: if (dj_browse_track) dj_browse_track(r); break;
+        case 19: {
+            if (!dj_mix_enqueue || !dj_open_mix) break;
+            NSUInteger added=0;
+            for (NSDictionary *row in selection) {
+                if (dj_mix_enqueue([row[@"path"] fileSystemRepresentation],[row[@"title"] UTF8String],
+                    [row[@"artist"] UTF8String],[row[@"genre"] UTF8String])) added++;
+            }
+            dj_open_mix();
+            if (added!=selection.count) {
+                NSAlert *alert=[NSAlert new];
+                alert.messageText=[NSString stringWithFormat:@"Queued %lu of %lu tracks",added,selection.count];
+                alert.informativeText=@"Check the local files and available queue space.";
+                [alert runModal];
+            }
             break;
         }
         case 17: return editMix(r,allowTempo);

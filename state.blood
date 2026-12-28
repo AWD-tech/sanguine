@@ -30,6 +30,8 @@ pub struct DragTrack {
 }
 
 pub struct DeckUi {
+    pub key_steps: i32 = 0
+    pub key_synced: bool = false
     pub jump_size: i32 = 4
     pub headphone: bool = false
     pub show_stems: bool = false
@@ -106,6 +108,18 @@ pub enum Msg {
     ToggleShortcuts
     OpenStudio
     OpenEffects
+    OpenSections
+    OpenMix
+    OpenLive
+    OpenBrowser
+    OpenCueSync
+    CycleLayout
+    CycleKeyFormat
+    CycleKeyLights
+    ToggleClosest
+    KeyAdjust { deck: i32, action: i32 }
+    PanelStart { size: f32 }
+    PanelResize { panel: i32, delta: f32, done: bool }
     OpenLibrary
     OpenCatalog
     ChoosePair { base: i32 }
@@ -237,6 +251,15 @@ pub enum Msg {
 }
 
 pub struct AppState {
+    pub prefs_loaded: bool = false
+    pub key_format: i32 = 0
+    pub lights: i32 = 0
+    pub closest: bool = false
+    pub four: bool = false
+    pub panel_origin: f32 = 0.0
+    pub bay_size: f32 = 0.0
+    pub side_size: f32 = 0.0
+    pub lane_offset: f32 = 0.0
     pub skin: Skin = Skin {}
     pub classic_keys: bool = false
     pub play_keys: bool = false
@@ -378,7 +401,7 @@ pub struct AppState {
     pub shot_taken: bool = false
 
     // OTA Beta Auto-Updater State
-    pub app_version: str = "0.6.1"
+    pub app_version: str = "0.7.0"
     pub ota_state: i32 = 0
     pub ota_latest_ver: str = ""
     pub ota_status: str = ""
@@ -493,7 +516,7 @@ pub fn visible_track_indices(s: AppState) -> Vec<i32> {
                 if s.tracks[ti].index == sg.track_index {
                     let t = s.tracks[ti]
                     if !in_crate(s, t.path, t.genre) { continue }
-                    let key_s = camelot_label(t.cam_num, t.cam_maj)
+                    let key_s = display_key(s.key_format, t.cam_num, t.cam_maj)
                     if !q.is_empty() && !str_contains_ci(t.title, q) && !str_contains_ci(t.artist, q) && !str_contains_ci(t.genre, q) && !str_contains_ci(key_s, q) {
                         continue
                     }
@@ -512,7 +535,7 @@ pub fn visible_track_indices(s: AppState) -> Vec<i32> {
         let t = s.tracks[i]
         if filter_source >= 0 && s.genre_filter.is_empty() && t.source != filter_source { continue }
         if !in_crate(s, t.path, t.genre) { continue }
-        let key_s = camelot_label(t.cam_num, t.cam_maj)
+        let key_s = display_key(s.key_format, t.cam_num, t.cam_maj)
         if !q.is_empty() && !str_contains_ci(t.title, q) && !str_contains_ci(t.artist, q) && !str_contains_ci(t.genre, q) && !str_contains_ci(key_s, q) {
             continue
         }
@@ -532,14 +555,15 @@ pub fn deck_bay_height(height: f32, timeline: bool) -> f32 {
 pub fn hit_test_deck_drop(s: AppState, x: f32, y: f32) -> i32 {
     if s.library_large { return -1 }
     let timeline = s.view_mode == ViewMode.Timeline
-    let top = 87.0 + (if s.show_shortcuts { 30.0 } else { 0.0 })
+    let top = 117.0 + (if s.show_shortcuts { 30.0 } else { 0.0 })
     let bay_top = top + 86.0
-    let bay_h = deck_bay_height(s.win_h, timeline)
+    let bay_h = workspace_height(s, s.win_h)
     let bay_end = bay_top + bay_h
     if x < 0.0 || x >= s.win_w || y < top || y >= bay_end + 108.0 { return -1 }
     if y < bay_top || y >= bay_end {
         return if x < s.win_w * 0.5 { 0 } else { 1 }
     }
+    if s.four { return (4.0 * x / s.win_w).to_i32() + 4 }
     if !timeline {
         if x < 304.0 { return 0 }
         if x >= s.win_w - 304.0 { return 1 }
@@ -547,7 +571,7 @@ pub fn hit_test_deck_drop(s: AppState, x: f32, y: f32) -> i32 {
     // The waveform pair sits above the transient controls, with a 2pt bay inset.
     let wave_end = bay_top + 2.0 + (bay_h - 32.0)
     if y >= wave_end { return -1 }
-    if y < bay_top + 2.0 + (bay_h - 32.0) * 0.5 { 0 } else { 1 }
+    if y < bay_top + 2.0 + (bay_h - 32.0) * 0.5 + lane_shift(s, bay_h) { 0 } else { 1 }
 }
 
 priv fn selection_visible(s: AppState) -> bool {
@@ -599,6 +623,11 @@ priv fn poll_deck(d: i32, mut ui_d: DeckUi, slow: bool) needs { DjNative } {
     ui_d.synced = DjNative.dj_deck_is_synced(d) != 0
     ui_d.key_lock = DjNative.dj_deck_is_key_lock(d) != 0
     ui_d.wave_gen = DjNative.dj_deck_wave_gen(d)
+    if slow || prev_wave != ui_d.wave_gen {
+        let steps = DjNative.dj_fx_get(d, 5)
+        if steps != ui_d.key_steps || prev_wave != ui_d.wave_gen { ui_d.key_synced = false }
+        ui_d.key_steps = steps
+    }
     ui_d.pos_sec = DjNative.dj_deck_pos_sec(d)
     ui_d.dur_sec = DjNative.dj_deck_dur_sec(d)
     ui_d.bpm = DjNative.dj_deck_bpm(d)
@@ -888,6 +917,7 @@ pub fn poll_engine(mut s: AppState) needs { DjNative } {
     s.recording = DjNative.dj_is_recording() != 0
     s.rec_sec = DjNative.dj_rec_sec()
     s.xf_curve = DjNative.dj_xf_curve()
+    s.crossfader = DjNative.dj_mix_position()
     s.sb_polyphonic = DjNative.dj_sb_is_poly() != 0
     if s.mi_preview_ticks > 0u16 {
         s.mi_preview_ticks = s.mi_preview_ticks - 1u16
@@ -1133,6 +1163,48 @@ priv fn run_mi_search(mut s: AppState) needs { DjNative } {
 pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { DjNative, ui.desktop.Host } {
     match move msg {
         Msg.OpenStudio => DjNative.dj_show_studio()
+        Msg.OpenSections => DjNative.dj_open_sections()
+        Msg.OpenMix => DjNative.dj_open_mix()
+        Msg.OpenLive => DjNative.dj_open_live()
+        Msg.OpenBrowser => DjNative.dj_open_browser()
+        Msg.OpenCueSync => DjNative.dj_open_cue_sync()
+        Msg.CycleLayout => {
+            if s.library_large { s.library_large = false; s.four = false }
+            else if s.four { s.library_large = true; s.four = false }
+            else { s.four = true }
+            DjNative.dj_pref_write(6, if s.four { 1 } else if s.library_large { 2 } else { 0 })
+        }
+        Msg.CycleKeyFormat => {
+            s.key_format = (s.key_format + 1) % 3
+            DjNative.dj_pref_write(3, s.key_format)
+        }
+        Msg.CycleKeyLights => {
+            s.lights = (s.lights + 1) % 3
+            DjNative.dj_pref_write(4, s.lights)
+        }
+        Msg.ToggleClosest => {
+            s.closest = !s.closest
+            DjNative.dj_pref_write(5, if s.closest { 1 } else { 0 })
+        }
+        Msg.KeyAdjust { deck, action } => adjust_key(mut s, deck, action)
+        Msg.PanelStart { size } => { s.panel_origin = size }
+        Msg.PanelResize { panel, delta, done } => {
+            let value = s.panel_origin + delta
+            let size = if panel == 0 {
+                s.bay_size = if value < 1.0 { 1.0 } else { value }
+                s.bay_size = workspace_height(s, s.win_h)
+                s.bay_size
+            } else if panel == 1 {
+                s.side_size = if value < 1.0 { 1.0 } else { value }
+                s.side_size = workspace_sidebar(s, s.win_w)
+                s.side_size
+            } else {
+                s.lane_offset = value
+                s.lane_offset = lane_shift(s, workspace_height(s, s.win_h))
+                s.lane_offset
+            }
+            if done { DjNative.dj_pref_write(panel, size.to_i32()) }
+        }
         Msg.OpenEffects => DjNative.dj_show_fx()
         Msg.OpenLibrary => DjNative.dj_show_library()
         Msg.OpenCatalog => DjNative.dj_show_catalog()
@@ -1174,7 +1246,7 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
                 s.wf_ov_sig_a = ""
                 s.wf_ov_sig_b = ""
             }
-            if DjNative.dj_key_layout() != 1 { s.library_large = false }
+            if !s.prefs_loaded { restore_workspace(mut s) }
             s.classic_keys = DjNative.dj_key_layout() == 2
             s.play_keys = DjNative.dj_key_layout() == 1
             let old_a = s.decks[s.deck_base.to_u64()].wave_gen
@@ -1778,8 +1850,8 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
             let drag = std.mem.replace(mut s.dragging, Option.None)
             if drag is .Some(d) {
                 let td = hit_test_deck_drop(s, x, y)
-                if td == 0 || td == 1 {
-                    load_lib_into_deck(mut s, s.deck_base + td, d.index, force)
+                if td >= 0 {
+                    load_lib_into_deck(mut s, if td >= 4 { td - 4 } else { s.deck_base + td }, d.index, force)
                 } else { finish_drop(mut s, x, y) }
             }
         }

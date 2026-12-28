@@ -214,9 +214,18 @@ int main(void) {
     assert(!dj_fx_set(0,FX_SEMITONES,13));
     assert(dj_fx_set(0,FX_SYNC,1) && dj_fx_get(0,FX_SEMITONES)==-5);
     assert(dj_deck_camelot_num(0)==9);
+    assert(dj_fx_set(0,FX_CLOSEST,1) && dj_deck_camelot_num(0)==9);
+    G.decks[1].active->camelot_maj=G.decks[0].active->camelot_maj;
     for(int i=1;i<=12;i++) for(int j=1;j<=12;j++) {
         G.decks[0].active->camelot_num=i;
         G.decks[1].active->camelot_num=j;
+        assert(dj_fx_set(0,FX_CLOSEST,1));
+        int near = dj_deck_camelot_num(0), shift = abs(dj_fx_get(0,FX_SEMITONES));
+        assert(near==j || ((near-j+12)%12==1 || (near-j+12)%12==11));
+        for(int step=1-shift; step<shift; step++){
+            int diff=(shifted_key(i,step)-j+12)%12;
+            assert(diff!=0 && diff!=1 && diff!=11);
+        }
         assert(dj_fx_set(0,FX_SYNC,1));
         assert(dj_deck_camelot_num(0)==j && abs(dj_fx_get(0,FX_SEMITONES))<=6);
     }

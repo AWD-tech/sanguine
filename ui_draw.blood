@@ -247,7 +247,7 @@ priv fn draw_unified_topbar(s: AppState, vw: f32, mut v: ui.View<Msg>) {
             let ctr_w: f32 = if narrow { 154.0 } else { 210.0 }
             v.row("tb-ctr", ui.Box { w: .Fixed { pt: ctr_w }, h: .Hug, align: .Center, justify: .Center, gap: 6.0 }) { mut v =>
                 if s.dragging is .Some(d) {
-                    let tgt = if d.target_deck == 0 { "DROP → DECK ${s.deck_base+1}" } else if d.target_deck == 1 { "DROP → DECK ${s.deck_base+2}" } else { "DRAG TO DECK 1 OR 2" }
+                    let tgt = if d.target_deck >= 4 { "DROP → DECK ${d.target_deck-3}" } else if d.target_deck == 0 { "DROP → DECK ${s.deck_base+1}" } else if d.target_deck == 1 { "DROP → DECK ${s.deck_base+2}" } else { "DRAG TO A DECK" }
                     let pill_bg = if d.target_deck == 0 { s.skin.red } else if d.target_deck == 1 { s.skin.serato_blue } else { s.skin.btn_hover }
                     let dp_st = v.style(ui.Style {}.with_bg(pill_bg).with_radius(4.0 * s.skin.radius).with_pad_xy(8.0, 3.0))
                     v.row("drag-pill", ui.Box { style: dp_st, w: .Hug, h: .Hug, align: .Center }) { mut v =>
@@ -338,7 +338,7 @@ priv fn draw_unified_topbar(s: AppState, vw: f32, mut v: ui.View<Msg>) {
 // =========================================================================
 // 2. SERATO DECK HEADERS (78pt Persistent Blue Frame + 2-Row Grid + Exact 1:1 Overview)
 // =========================================================================
-priv fn draw_deck_header(skin: Skin, deck_idx: i32, d: DeckUi, ov_img: ui.ImageId, ov_w: f32, edit_grid: bool, is_drop_target: bool, mut v: ui.View<Msg>) {
+priv fn draw_deck_header(skin: Skin, format: i32, deck_idx: i32, d: DeckUi, ov_img: ui.ImageId, ov_w: f32, edit_grid: bool, is_drop_target: bool, mut v: ui.View<Msg>) {
     let tag = if deck_idx % 2 == 0 { "A" } else { "B" }
     let num_lbl = "${deck_idx + 1}"
     let eff_bpm = d.bpm * (1.0 + d.pitch)
@@ -376,7 +376,7 @@ priv fn draw_deck_header(skin: Skin, deck_idx: i32, d: DeckUi, ov_img: ui.ImageI
                         if d.has_track {
                             let kc = camelot_color(d.cam_num, d.cam_maj)
                             let ks = v.style(ui.Style {}.with_color(readable(kc, surface(skin.bg_app, bg))).with_font(ui.Font.sized(14.0, ui.FACE_BOLD)))
-                            v.text("dhdr-k-${tag}", camelot_label(d.cam_num, d.cam_maj), ks)
+                            v.text("dhdr-k-${tag}", display_key(format, d.cam_num, d.cam_maj), ks)
                         }
                         let bpm_s = if eff_bpm > 1.0 { std.text.fmt_f32_fixed(eff_bpm, 1) } else { "---.-" }
                         let bs = v.style(ui.Style {}.with_color(readable(skin.text, surface(skin.bg_app, bg))).with_font(ui.Font.aligned(14.5, ui.FACE_TABULAR_MONO, ui.TextAlign.Right)))
@@ -1656,10 +1656,10 @@ priv fn draw_library_toolbar(s: AppState, vw: f32, sb_w: f32, mut v: ui.View<Msg
     let narrow = vw < 1320.0
     let tb_st = v.style(ui.Style {}.with_bg(s.skin.topbar).with_border(1.0, s.skin.border_sub))
     let d1_lbl = if s.decks[s.deck_base.to_u64()].has_track {
-        "✦ Match ${s.deck_base+1} · ${camelot_label(s.decks[s.deck_base.to_u64()].cam_num, s.decks[s.deck_base.to_u64()].cam_maj)} ${std.text.fmt_f32_fixed(s.decks[s.deck_base.to_u64()].bpm * (1.0 + s.decks[s.deck_base.to_u64()].pitch), 0)}"
+        "✦ Match ${s.deck_base+1} · ${display_key(s.key_format, s.decks[s.deck_base.to_u64()].cam_num, s.decks[s.deck_base.to_u64()].cam_maj)} ${std.text.fmt_f32_fixed(s.decks[s.deck_base.to_u64()].bpm * (1.0 + s.decks[s.deck_base.to_u64()].pitch), 0)}"
     } else { "✦ Match Deck ${s.deck_base+1}" }
     let d2_lbl = if s.decks[s.deck_base.to_u64() + 1].has_track {
-        "✦ Match ${s.deck_base+2} · ${camelot_label(s.decks[s.deck_base.to_u64() + 1].cam_num, s.decks[s.deck_base.to_u64() + 1].cam_maj)} ${std.text.fmt_f32_fixed(s.decks[s.deck_base.to_u64() + 1].bpm * (1.0 + s.decks[s.deck_base.to_u64() + 1].pitch), 0)}"
+        "✦ Match ${s.deck_base+2} · ${display_key(s.key_format, s.decks[s.deck_base.to_u64() + 1].cam_num, s.decks[s.deck_base.to_u64() + 1].cam_maj)} ${std.text.fmt_f32_fixed(s.decks[s.deck_base.to_u64() + 1].bpm * (1.0 + s.decks[s.deck_base.to_u64() + 1].pitch), 0)}"
     } else { "✦ Match Deck ${s.deck_base+2}" }
 
     v.row("lib-toolbar", ui.Box { style: tb_st, w: .Fill, h: .Fixed { pt: 34.0 }, align: .Center, gap: 0.0 }) { mut v =>
@@ -1814,7 +1814,7 @@ priv fn draw_table_header(skin: Skin, win_w: f32, show_match: bool, sort_col: i3
     }
 }
 
-priv fn draw_dj_track_row(skin: Skin, base: i32, row_num: u64, win_w: f32, t: TrackInfo, title_max: u64, selected: bool, loaded_a: bool, loaded_b: bool, played: bool, is_harm: bool, match_score: i32, match_label: str, mark: i32, mut v: ui.View<Msg>) {
+priv fn draw_dj_track_row(skin: Skin, format: i32, lights: i32, base: i32, row_num: u64, win_w: f32, t: TrackInfo, title_max: u64, selected: bool, loaded_a: bool, loaded_b: bool, played: bool, is_harm: bool, match_score: i32, match_label: str, mark: i32, mut v: ui.View<Msg>) {
     let narrow = win_w < 1320.0
     let col_a_w: f32 = if narrow { 130.0 } else { 165.0 }
     let col_g_w: f32 = if narrow { 130.0 } else { 170.0 }
@@ -1865,16 +1865,16 @@ priv fn draw_dj_track_row(skin: Skin, base: i32, row_num: u64, win_w: f32, t: Tr
         v.text_box("rb-${row_num}", if t.bpm > 0.0 { std.text.fmt_f32_fixed(t.bpm, 1) } else { "—" }, .Fixed { pt: 48.0 }, .Hug, st_bpm)
 
         // Symmetric [7pt dot] [26pt key] [7pt spacer] -> dead-centered under KEY header with ZERO jitter!
-        let kcol = camelot_color(t.cam_num, t.cam_maj)
+        let kcol = if lights == 2 { skin.text_dim } else { camelot_color(t.cam_num, t.cam_maj) }
         let pill_bg = if selected { ui.Color.srgb(8, 12, 20, 0.55) } else { ui.Color.clear() }
         v.row("rk-b-${row_num}", ui.Box { w: .Fixed { pt: 50.0 }, h: .Hug, align: .Center, justify: .Center, gap: 2.0 }) { mut v =>
             v.row("rkh-slot-${row_num}", ui.Box { w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 }, align: .Center, justify: .Center }) { mut v =>
-                if is_harm {
+                if is_harm && lights != 2 {
                     v.rect("rkh-${row_num}", ui.Box { style: v.style(ui.Style {}.with_bg(skin.green).with_radius(2.5 * skin.radius)), w: .Fixed { pt: 5.0 }, h: .Fixed { pt: 5.0 } })
                 }
             }
             let ks = v.style(ui.Style {}.with_bg(pill_bg).with_radius(2.5 * skin.radius).with_pad_xy(2.0, 0.5).with_color(readable(kcol, surface(bg, pill_bg))).with_font(ui.Font.aligned(10.5 + skin.text_zoom, ui.FACE_TABULAR_MONO, ui.TextAlign.Center)))
-            v.text_box("rk-${row_num}", camelot_label(t.cam_num, t.cam_maj), .Fixed { pt: 26.0 }, .Hug, ks)
+            v.text_box("rk-${row_num}", display_key(format, t.cam_num, t.cam_maj), .Fixed { pt: 30.0 }, .Hug, ks)
             v.spacer("rkh-sp-${row_num}", .Fixed { pt: 7.0 }, .Fixed { pt: 1.0 })
         }
 
@@ -1969,7 +1969,7 @@ priv fn draw_library_pane(s: AppState, vw: f32, filter_source: i32, mut v: ui.Vi
                 let t = s.tracks[i]
                 if filter_source >= 0 && s.genre_filter.is_empty() && t.source != filter_source { continue }
                 if !in_crate(s, t.path, t.genre) { continue }
-                let key_s = camelot_label(t.cam_num, t.cam_maj)
+                let key_s = display_key(s.key_format, t.cam_num, t.cam_maj)
                 if !q.is_empty() && !str_contains_ci(t.title, q) && !str_contains_ci(t.artist, q) && !str_contains_ci(t.genre, q) && !str_contains_ci(key_s, q) {
                     continue
                 }
@@ -1980,7 +1980,7 @@ priv fn draw_library_pane(s: AppState, vw: f32, filter_source: i32, mut v: ui.Vi
                 if shown >= ((s.page+1) * PAGE_SIZE).to_u64() { break }
                 let la = s.decks[s.deck_base.to_u64()].has_track && (!s.decks[s.deck_base.to_u64()].path.is_empty() && s.decks[s.deck_base.to_u64()].path == t.path)
                 let lb = s.decks[s.deck_base.to_u64() + 1].has_track && (!s.decks[s.deck_base.to_u64() + 1].path.is_empty() && s.decks[s.deck_base.to_u64() + 1].path == t.path)
-                draw_dj_track_row(s.skin, s.deck_base, shown, vw, t, title_max, row_selected(s, t.index), la, lb, is_track_played(s, t.path), harm, 0, "", 0, mut v)
+                draw_dj_track_row(s.skin, s.key_format, row_key_lights(s, t), s.deck_base, shown, vw, t, title_max, row_selected(s, t.index), la, lb, is_track_played(s, t.path), harm, 0, "", 0, mut v)
                 shown += 1
             }
             if shown == 0 {
@@ -2028,7 +2028,7 @@ priv fn draw_youtube_pane(s: AppState, vw: f32, mut v: ui.View<Msg>) {
                 if i < (s.page * PAGE_SIZE).to_u64() { continue }
                 if i >= ((s.page+1) * PAGE_SIZE).to_u64() { break }
                 let t = s.yt_results[i]
-                draw_dj_track_row(s.skin, s.deck_base, i, vw, t, title_max, row_selected(s, t.index), false, false, false, false, 0, "", 0, mut v)
+                draw_dj_track_row(s.skin, s.key_format, row_key_lights(s, t), s.deck_base, i, vw, t, title_max, row_selected(s, t.index), false, false, false, false, 0, "", 0, mut v)
             }
         }
     }
@@ -2061,7 +2061,7 @@ priv fn draw_spotify_pane(s: AppState, vw: f32, mut v: ui.View<Msg>) {
                 if i < (s.page * PAGE_SIZE).to_u64() { continue }
                 if i >= ((s.page+1) * PAGE_SIZE).to_u64() { break }
                 let t = s.spotify_tracks[i]
-                draw_dj_track_row(s.skin, s.deck_base, i, vw, t, title_max, row_selected(s, t.index), false, false, false, false, 0, "", 0, mut v)
+                draw_dj_track_row(s.skin, s.key_format, row_key_lights(s, t), s.deck_base, i, vw, t, title_max, row_selected(s, t.index), false, false, false, false, 0, "", 0, mut v)
             }
         }
     }
@@ -2072,7 +2072,7 @@ priv fn draw_suggestions_pane(s: AppState, vw: f32, mut v: ui.View<Msg>) {
     let ref_name = if s.suggest_ref_deck == 0 { "Deck ${s.deck_base+1}" } else { "Deck ${s.deck_base+2}" }
     let eff_bpm = ref_d.bpm * (1.0 + ref_d.pitch)
     let ref_bpm = if ref_d.has_track && eff_bpm > 1.0 { std.text.fmt_f32_fixed(eff_bpm, 1) } else { "104.0" }
-    let ref_key = if ref_d.has_track { camelot_label(ref_d.cam_num, ref_d.cam_maj) } else { "10A" }
+    let ref_key = if ref_d.has_track { display_key(s.key_format, ref_d.cam_num, ref_d.cam_maj) } else { display_key(s.key_format, 10, 0) }
     let ref_genre = if ref_d.has_track && !ref_d.genre.is_empty() { ref_d.genre } else { "Afrobeats" }
     let q = s.search_field.value.trim()
     let title_max = calc_title_max(vw)
@@ -2101,13 +2101,13 @@ priv fn draw_suggestions_pane(s: AppState, vw: f32, mut v: ui.View<Msg>) {
                     if s.tracks[ti].index == sg.track_index {
                         let t = s.tracks[ti]
                         if !in_crate(s, t.path, t.genre) { continue }
-                        let key_s = camelot_label(t.cam_num, t.cam_maj)
+                        let key_s = display_key(s.key_format, t.cam_num, t.cam_maj)
                         if !q.is_empty() && !str_contains_ci(t.title, q) && !str_contains_ci(t.artist, q) && !str_contains_ci(t.genre, q) && !str_contains_ci(key_s, q) {
                             continue
                         }
                         let la = s.decks[s.deck_base.to_u64()].has_track && (!s.decks[s.deck_base.to_u64()].path.is_empty() && s.decks[s.deck_base.to_u64()].path == t.path)
                         let lb = s.decks[s.deck_base.to_u64() + 1].has_track && (!s.decks[s.deck_base.to_u64() + 1].path.is_empty() && s.decks[s.deck_base.to_u64() + 1].path == t.path)
-                        draw_dj_track_row(s.skin, s.deck_base, shown, vw, t, title_max, row_selected(s, t.index), la, lb, is_track_played(s, t.path), sg.score >= SUGGEST_STRONG_THRESHOLD, sg.score, "${sg.score}% · ${sg.reason}", 0, mut v)
+                        draw_dj_track_row(s.skin, s.key_format, row_key_lights(s, t), s.deck_base, shown, vw, t, title_max, row_selected(s, t.index), la, lb, is_track_played(s, t.path), sg.score >= SUGGEST_STRONG_THRESHOLD, sg.score, "${sg.score}% · ${sg.reason}", 0, mut v)
                         shown += 1
                     }
                 }
@@ -2364,15 +2364,16 @@ pub fn draw_app(s: AppState, mut v: ui.View<Msg>) {
     let drop_a = if s.dragging is .Some(d) { d.target_deck == 0 } else { false }
     let drop_b = if s.dragging is .Some(d) { d.target_deck == 1 } else { false }
     let timeline = s.view_mode == ViewMode.Timeline
-    let sb_w: f32 = if vw < 1280.0 { 184.0 } else { 204.0 }
+    let sb_w = workspace_sidebar(s, vw)
 
     // Responsive Overview & Center Waveform Geometry (viewport-bound rebuild + .Fill images = zero resize glitch!)
     let ov_w = (vw - 224.0) * 0.5
     let safe_ov_w = if ov_w < 200.0 { 200.0 } else { ov_w }
     let center_wf_w = if timeline { vw - 16.0 } else { vw - 612.0 }
     let safe_wf_w = if center_wf_w < 280.0 { 280.0 } else { center_wf_w }
-    let bay_h = deck_bay_height(vh, timeline)
-    let lane_h: f32 = (bay_h - 32.0) * 0.5
+    let bay_h = workspace_height(s, vh)
+    let lane_h: f32 = (bay_h - 38.0) * 0.5
+    let offset = lane_shift(s, bay_h)
 
     let root_st = v.style(ui.Style {}.with_bg(s.skin.bg_app))
     v.col("root", ui.Box { style: root_st, w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
@@ -2450,20 +2451,22 @@ pub fn draw_app(s: AppState, mut v: ui.View<Msg>) {
         // 1. Unified 55pt Serato Anodized Topbar (aligned with macOS traffic lights!)
         draw_unified_topbar(s, vw, mut v)
         draw_live_strip(s, vw, mut v)
+        draw_workflow(s, mut v)
         if s.show_shortcuts { draw_shortcuts_bar(s.skin, vw, mut v) }
 
         // 2. Serato Deck Headers + Honest Center Phase Meter
         if !s.library_large {
         let ov_row_st = v.style(ui.Style {}.with_bg(s.skin.bg_app).with_pad_xy(6.0, 4.0))
         v.row("overview-row", ui.Box { style: ov_row_st, w: .Fill, h: .Fixed { pt: 86.0 }, align: .Center, gap: 6.0 }) { mut v =>
-            draw_deck_header(s.skin, s.deck_base + 0, s.decks[s.deck_base.to_u64()], s.wf_ov_a, safe_ov_w, s.edit_grid_a, drop_a, mut v)
+            draw_deck_header(s.skin, s.key_format, s.deck_base + 0, s.decks[s.deck_base.to_u64()], s.wf_ov_a, safe_ov_w, s.edit_grid_a, drop_a, mut v)
             draw_center_phase_bar(s, mut v)
-            draw_deck_header(s.skin, s.deck_base + 1, s.decks[s.deck_base.to_u64() + 1], s.wf_ov_b, safe_ov_w, s.edit_grid_b, drop_b, mut v)
+            draw_deck_header(s.skin, s.key_format, s.deck_base + 1, s.decks[s.deck_base.to_u64() + 1], s.wf_ov_b, safe_ov_w, s.edit_grid_b, drop_b, mut v)
         }
 
         // 3. Main Deck Bay: [78pt Pitch + 176pt Vinyl Platter + 18pt Peak-Hold VU] | [2x Retina RGB Waveforms] | [Mirror]
         let bay_st = v.style(ui.Style {}.with_bg(s.skin.deck_bg).with_pad_xy(6.0, 2.0))
         v.row("deck-bay", ui.Box { style: bay_st, w: .Fill, h: .Fixed { pt: bay_h }, align: .Center, gap: 6.0 }) { mut v =>
+            if s.four { draw_four(s, mut v) } else {
             if !timeline {
                 let da_bdr = if drop_a { s.skin.red } else if s.decks[s.deck_base.to_u64()].playing { s.skin.serato_blue } else if s.decks[s.deck_base.to_u64()].has_track { s.skin.serato_blue.with_alpha(0.45) } else { s.skin.border_sub }
                 let da_st = v.style(ui.Style {}.with_bg(ui.Color.mix_srgb(s.skin.deck_hdr, s.skin.deck1, 0.13)).with_border(1.0, da_bdr).with_radius(3.0 * s.skin.radius).with_pad_xy(6.0, 4.0))
@@ -2476,9 +2479,9 @@ pub fn draw_app(s: AppState, mut v: ui.View<Msg>) {
 
             let wf_frame = v.style(ui.Style {}.with_bg(s.skin.black).with_border(1.0, s.skin.border).with_radius(3.0 * s.skin.radius))
             v.col("bay-wfs", ui.Box { style: wf_frame, w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
-                draw_center_waveform(s.skin, s.deck_base + 0, s.decks[s.deck_base.to_u64()], s.wf_scroll_a, s.wave_zoom, safe_wf_w, lane_h, drop_a, mut v)
-                v.rect("wf-mid-sep", ui.Box { style: v.style(ui.Style {}.with_bg(s.skin.border)), w: .Fill, h: .Fixed { pt: 1.0 } })
-                draw_center_waveform(s.skin, s.deck_base + 1, s.decks[s.deck_base.to_u64() + 1], s.wf_scroll_b, s.wave_zoom, safe_wf_w, lane_h, drop_b, mut v)
+                draw_center_waveform(s.skin, s.deck_base + 0, s.decks[s.deck_base.to_u64()], s.wf_scroll_a, s.wave_zoom, safe_wf_w, lane_h + offset, drop_a, mut v)
+                draw_grip(s.skin, 2, offset, mut v)
+                draw_center_waveform(s.skin, s.deck_base + 1, s.decks[s.deck_base.to_u64() + 1], s.wf_scroll_b, s.wave_zoom, safe_wf_w, lane_h - offset, drop_b, mut v)
                 draw_transient_grid_bar(s, safe_wf_w, mut v)
             }
 
@@ -2493,6 +2496,8 @@ pub fn draw_app(s: AppState, mut v: ui.View<Msg>) {
             }
         }
 
+        }
+
         // 4. Zero-Overflow Responsive Serato Mixer & 8-Pad Performance Strip
         draw_mixer_strip(s, vw, timeline, mut v)
 
@@ -2501,6 +2506,7 @@ pub fn draw_app(s: AppState, mut v: ui.View<Msg>) {
             draw_quick_soundboard_strip(s, vw, mut v)
         }
 
+        draw_grip(s.skin, 0, bay_h, mut v)
         }
         // 6. Two-Zone Serato Library Toolbar
         if s.view_mode != ViewMode.Soundboard {
@@ -2557,6 +2563,7 @@ pub fn draw_app(s: AppState, mut v: ui.View<Msg>) {
                 if !crate_hidden(s, "House") { draw_crate_row(s.skin, "g-hs", "House / Club", "House", count_crate(s, "House"), s.genre_filter, s.icons.crate_ic, mut v) }
             }
 
+            draw_grip(s.skin, 1, sb_w, mut v)
             let pane_st = v.style(ui.Style {}.with_bg(s.skin.row_a))
             v.col("main-pane", ui.Box { style: pane_st, w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
                 if s.active_tab != BrowseTab.Spotify && s.active_tab != BrowseTab.Soundboard && (s.spotify_syncing || (s.sync_visible_until > s.tick_count && (s.sync_total > 0 || s.sync_failed > 0))) {

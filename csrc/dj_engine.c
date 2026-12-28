@@ -29,8 +29,9 @@
 #include <dispatch/dispatch.h>
 #include "stems.h"
 #include "fx_api.h"
+#include "sections_api.h"
 
-#define DJ_APP_VERSION "0.6.1"
+#define DJ_APP_VERSION "0.7.0"
 #define DJ_ENV_BLOCK 64
 #define DJ_OTA_MANIFEST_URL "https://raw.githubusercontent.com/AWD-tech/sanguine/main/ota/manifest.json"
 
@@ -305,7 +306,8 @@ typedef struct AudioTrackBuf {
     int library_slot, library_beats;
     bool library_grid;
     uint64_t frames;
-    uint64_t generation;
+    uint64_t generation, mix_end;
+    SGSectionMap sections;
     float norm_peak;      /* 99.5th percentile peak for PCM-direct scrolling rendering */
     float bpm;            /* 0.01 BPM internal precision */
     float first_beat_sec;
@@ -350,11 +352,12 @@ static void track_buf_release(AudioTrackBuf *tb) {
 }
 
 typedef struct {
+    SGSectionChain chain;
     int stem_mask;
     bool configured;
     FXSettings settings;
     double key_step;
-    float stem_mute[4];
+    float stem_mute[4], stem_trim[4];
     bool reverse, censor, rolling, loop_edit;
     double slip, roll_start, roll_end;
     float bend;
@@ -766,6 +769,8 @@ static inline void sync_deck_atomics(Deck *d) {
         atomic_store_explicit(&d->a_cam_maj, d->active->camelot_maj, memory_order_relaxed);
     }
 }
+
+#include "sections.h"
 
 static inline void sync_sb_atomics(void) {
     uint32_t tot = G.preview_active_voices;
@@ -1246,6 +1251,10 @@ static void analyze_track_dsp(AudioTrackBuf *tb,float manual_bpm) {
     }
 
     free(pk_arr); free(rms_arr); free(e_low); free(e_mid); free(e_high);
+
+    int audible=DJ_WAVE_BINS;
+    while (audible>0 && tb->wave_peak[audible-1]<5) --audible;
+    tb->mix_end=audible>DJ_WAVE_BINS/2 ? (uint64_t)audible*tb->frames/DJ_WAVE_BINS : tb->frames;
 
     /* 4. Chromagram + Krumhansl-Schmuckler Musical Key -> Camelot Wheel */
     if (frames > DJ_SAMPLE_RATE * 2) {
@@ -1955,7 +1964,7 @@ uint64_t dj_render_overview_wave_rgba(int32_t deck, float zoom, uint8_t *rgba, s
 }
 
 /* -------------------- Native CoreAudio ExtAudioFile + ffmpeg Fallback Decoder -------------------- */
-static float *decode_file_coreaudio(const char *path, uint64_t *out_frames) {
+static float *decode_coreaudio_limit(const char *path, uint64_t *out_frames, size_t limit_frames) {
     *out_frames = 0;
     if (!path || !path[0]) return NULL;
     CFURLRef url = CFURLCreateFromFileSystemRepresentation(kCFAllocatorDefault, (const UInt8 *)path, (CFIndex)strlen(path), false);
@@ -1989,7 +1998,7 @@ static float *decode_file_coreaudio(const char *path, uint64_t *out_frames) {
     float *chunk = (float *)malloc((size_t)chunk_frames * 2 * sizeof(float));
     if (!chunk) { free(buf); ExtAudioFileDispose(ext); return NULL; }
 
-    const size_t max_floats = (size_t)DJ_SAMPLE_RATE * 2 * 900;
+    const size_t max_floats = limit_frames * 2;
     while (len_floats < max_floats) {
         UInt32 n_frames = chunk_frames;
         AudioBufferList abl;
@@ -2016,6 +2025,10 @@ static float *decode_file_coreaudio(const char *path, uint64_t *out_frames) {
     if (len_floats < 2) { free(buf); return NULL; }
     *out_frames = len_floats / 2;
     return buf;
+}
+
+static float *decode_file_coreaudio(const char *path, uint64_t *out_frames) {
+    return decode_coreaudio_limit(path, out_frames, (size_t)DJ_SAMPLE_RATE * 900);
 }
 
 static float *decode_with_ffmpeg(const char *path, uint64_t *out_frames, unsigned seconds) {
@@ -2063,6 +2076,7 @@ static float *decode_file_ffmpeg(const char *path, uint64_t *out_frames) {
     *out_frames = 0;
     return decode_with_ffmpeg(path, out_frames, 900);
 }
+
 
 /* -------------------- 8 Distinct Procedural Fallbacks -------------------- */
 static float *synth_fallback_pad(int kind, uint64_t *out_frames) {
@@ -2255,6 +2269,9 @@ static inline void compute_xf_gains(float xf_signed, int32_t curve, float *out_a
 }
 
 #include "booth.h"
+#include "audition_engine.h"
+#include "mix_engine.h"
+#include "live_engine.h"
 
 static OSStatus audio_render_cb(void *inRefCon, AudioUnitRenderActionFlags *ioActionFlags,
                                 const AudioTimeStamp *inTimeStamp, UInt32 inBusNumber,
@@ -2275,6 +2292,7 @@ static OSStatus audio_render_cb(void *inRefCon, AudioUnitRenderActionFlags *ioAc
     }
 
     booth_check_input();
+    bool render_live=live_begin_block();
     float deck_peak_l[DJ_DECKS] = {0.0f, 0.0f};
     float deck_peak_r[DJ_DECKS] = {0.0f, 0.0f};
     float m_peak_l = 0.0f, m_peak_r = 0.0f;
@@ -2285,6 +2303,7 @@ static OSStatus audio_render_cb(void *inRefCon, AudioUnitRenderActionFlags *ioAc
     const float xf_alpha = (G.xf_curve == 1) ? 0.045f : 0.006f;
 
     for (UInt32 i = 0; i < inNumberFrames; i++) {
+        mix_tick();
         G.xf_cur += (G.crossfader - G.xf_cur) * xf_alpha;
         G.master_cur += (G.master_vol - G.master_cur) * 0.004f;
         G.sb_master_cur += (G.sb_master_vol - G.sb_master_cur) * 0.004f;
@@ -2466,6 +2485,7 @@ static OSStatus audio_render_cb(void *inRefCon, AudioUnitRenderActionFlags *ioAc
             if (al > deck_peak_l[di]) deck_peak_l[di] = al;
             if (ar > deck_peak_r[di]) deck_peak_r[di] = ar;
 
+            mix_process(di,d,&l,&r);
             mix_l += l * deck_xf[di];
             mix_r += r * deck_xf[di];
             library_played(di,d,(al+ar)*deck_xf[di]*G.master_cur);
@@ -2483,6 +2503,7 @@ static OSStatus audio_render_cb(void *inRefCon, AudioUnitRenderActionFlags *ioAc
                 d->pos = wrapped;
                 d->kl_inited = false;
             }
+            if (d->fx.chain.count) section_tick(d);
         }
 
         /* Soundboard Mixer (8 pads, 64 POLY voices or clickless MONO choke!) */
@@ -2518,6 +2539,7 @@ static OSStatus audio_render_cb(void *inRefCon, AudioUnitRenderActionFlags *ioAc
         sb_r = tanhf(sb_r * G.sb_master_cur * 0.78f) * 1.12f;
         mix_l += sb_l;
         mix_r += sb_r;
+        if (render_live) live_render(&mix_l,&mix_r);
 
         /* 64-Sample (1.33 ms) Transparent Lookahead Master Peak Limiter with Sliding Peak Hold */
         mix_l *= G.master_cur;
@@ -2547,6 +2569,7 @@ static OSStatus audio_render_cb(void *inRefCon, AudioUnitRenderActionFlags *ioAc
         if (fabsf(out_l) > m_peak_l) m_peak_l = fabsf(out_l);
         if (fabsf(out_r) > m_peak_r) m_peak_r = fabsf(out_r);
 
+        audition_render(&cue_l,&cue_r);
         booth_output(out,i,out_l,out_r,cue_l,cue_r);
 
         if (rec_on && (rec_w - rec_r) < (DJ_REC_RING_FRAMES - 1)) {
@@ -2566,6 +2589,7 @@ static OSStatus audio_render_cb(void *inRefCon, AudioUnitRenderActionFlags *ioAc
     }
 
     float dt = (float)inNumberFrames / (float)DJ_SAMPLE_RATE;
+    atomic_store_f32(&mix_position,G.crossfader);
     float nudge_decay = expf(-dt / 0.060f);
     float vu_decay = expf(-dt / 0.160f);
 
@@ -2685,6 +2709,8 @@ typedef struct {
     float manual_bpm;
     int manual_key,manual_major;
     uint64_t buffered;
+    bool automix;
+    uint64_t takeover;
 } LoadJob;
 
 static bool load_status(const LoadJob *job, const char *status, bool failed) {
@@ -2720,6 +2746,7 @@ static AudioTrackBuf *prepare_track(const LoadJob *job, const char *path, float 
     if (job->artist[0]) str_copy(tb->artist, sizeof(tb->artist), job->artist);
     if (job->genre[0]) str_copy(tb->genre, sizeof(tb->genre), job->genre);
     analyze_track_dsp(tb,job->manual_bpm);
+    section_analyze(tb,job->manual_bpm>40?job->manual_bpm:tb->bpm);
     return tb;
 }
 
@@ -2757,8 +2784,18 @@ static bool publish_track(LoadJob *job, AudioTrackBuf *tb, bool partial) {
         track_buf_release(tb);
         return false;
     }
-    track_buf_retain(tb);
     pthread_mutex_lock(&G.audio_mu);
+    // A user can take the idle deck back while an Automix file decodes.
+    if (job->automix && (job->takeover!=mix_takeover || d->playing || d->scrub_active || booth_controlled(di))) {
+        d->loading=false;
+        atomic_store(&d->a_loading,false);
+        str_copy(d->load_status,sizeof d->load_status,d->active?"Ready":"Empty");
+        pthread_mutex_unlock(&G.audio_mu);
+        pthread_mutex_unlock(&G.ui_mu);
+        track_buf_release(tb);
+        return false;
+    }
+    track_buf_retain(tb);
     AudioTrackBuf *old = d->active;
     AudioTrackBuf *expired = job->buffered ? NULL : remember_load(d, di);
     if (!job->buffered) {
@@ -2766,6 +2803,7 @@ static bool publish_track(LoadJob *job, AudioTrackBuf *tb, bool partial) {
         d->fx = (Performance){0};
         fx_clear(&rack[di]);
     }
+    mix_filters[di].generation=0;
     tb->generation = old ? old->generation + 1 : 1;
     d->active = tb;
     tb->stem_remote = job->is_youtube;
@@ -3663,6 +3701,10 @@ int32_t dj_init(void) {
     atomic_store_explicit(&G.softtseek_status, check_softtseek_live_status(home), memory_order_relaxed);
 
     G.crossfader = 0.0f;
+    mix_fade=(MixFade){0};
+    mix_effect=0;
+    atomic_store_f32(&mix_position,0);
+    memset(mix_balance,0,sizeof mix_balance);
     G.xf_cur = 0.0f;
     G.xf_curve = 0;
     atomic_store_explicit(&G.a_xf_curve, 0, memory_order_relaxed);
@@ -3799,7 +3841,9 @@ void dj_shutdown(void) {
         AudioComponentInstanceDispose(G.output_unit);
         G.audio_running = false;
     }
+    dj_audition_clear();
     booth_shutdown();
+    live_shutdown();
     library_stop();
     track_buf_release(undo_load.track);
     undo_load.track = NULL;
@@ -3808,7 +3852,8 @@ void dj_shutdown(void) {
 }
 
 /* -------------------- Deck Controls -------------------- */
-void dj_deck_load_file(int32_t deck, const char *path, const char *title, const char *artist, const char *genre) {
+static void load_local_file(int32_t deck, const char *path, const char *title, const char *artist, const char *genre,
+                            bool automix,uint64_t takeover) {
     if (deck < 0 || deck >= DJ_DECKS || !path || !path[0]) return;
     LoadJob *job = calloc(1, sizeof *job);
     if (!job) return;
@@ -3818,7 +3863,17 @@ void dj_deck_load_file(int32_t deck, const char *path, const char *title, const 
     if (artist) str_copy(job->artist, sizeof(job->artist), artist);
     if (genre) str_copy(job->genre, sizeof(job->genre), genre);
     job->is_youtube = false;
+    job->automix = automix;
+    job->takeover = takeover;
     start_deck_load(job,path,"");
+}
+
+void dj_deck_load_file(int32_t deck, const char *path, const char *title, const char *artist, const char *genre) {
+    load_local_file(deck,path,title,artist,genre,false,0);
+}
+
+void dj_mix_load(int di,uint64_t takeover,const char *path,const char *title,const char *artist,const char *genre) {
+    load_local_file(di,path,title,artist,genre,true,takeover);
 }
 
 void dj_deck_load_youtube(int32_t deck, const char *url, const char *yt_id, const char *title, const char *channel) {
@@ -4154,6 +4209,8 @@ void dj_deck_sync(int32_t deck) {
     pthread_mutex_unlock(&G.audio_mu);
 }
 
+#include "sections_controls.h"
+
 void dj_deck_unsync(int32_t deck) {
     if (deck < 0 || deck >= DJ_DECKS) return;
     pthread_mutex_lock(&G.audio_mu);
@@ -4325,7 +4382,9 @@ void dj_deck_toggle_kill(int32_t deck, int32_t band) {
 
 void dj_set_crossfader(float val) {
     pthread_mutex_lock(&G.audio_mu);
+    mix_abort();
     G.crossfader = fmaxf(-1.0f, fminf(1.0f, val));
+    atomic_store_f32(&mix_position,G.crossfader);
     pthread_mutex_unlock(&G.audio_mu);
 }
 

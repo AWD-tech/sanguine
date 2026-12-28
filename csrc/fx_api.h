@@ -1,7 +1,7 @@
 #pragma once
 
 enum { FX_OFF, FX_ECHO, FX_DELAY, FX_REVERB, FX_FLANGER };
-enum { FX_TYPE, FX_SCOPE, FX_DIVISION, FX_MIX, FX_FEEDBACK, FX_SEMITONES, FX_SYNC, FX_BYPASS };
+enum { FX_TYPE, FX_SCOPE, FX_DIVISION, FX_MIX, FX_FEEDBACK, FX_SEMITONES, FX_SYNC, FX_BYPASS, FX_CLOSEST };
 typedef struct {
     int type, scope, division, mix, feedback, semitones, bypass;
 } FXSettings;

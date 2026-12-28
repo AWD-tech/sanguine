@@ -38,6 +38,21 @@ Use audio you have permission to play and record. For optional YouTube tools, in
 - Open **FX + Key** for echo, delay, reverb or flanger. Each deck can run one effect, applied to the full mix or a prepared stem. Choose the beat interval for timed effects. Key Shift spans ±12 semitones. Key Sync targets the reference deck’s Camelot number and preserves major or minor mode. Vinyl speed takes priority during timecode control.
 - Click **A**, **B**, **C** or **D** next to Pads. In FX Board, select a target pad and choose **File → Pad** to assign local audio. Each bank has separate volume and mute controls. In **POLY**, press the same pad repeatedly to layer the sound. Up to 64 voices can play at once. Switching banks lets triggered sounds finish. Sanguine saves successful sample assignments in Application Support.
 
+## Set up your workspace
+
+Click **2 Decks** to cycle through **4 Decks** and **Prep**. In the four-deck layout, click a channel title to focus its pair or drag a track directly onto a channel. Prep gives the library more space. Drag the handles between the waveforms, above the library and beside the sidebar. Sanguine remembers the layout and divider positions.
+
+Use **−** and **+** to shift a deck by semitones. Click the key between them to reset. **Key Sync** makes a one-time adjustment to the other deck in the pair. **Exact** matches its Camelot number. Major and minor stay intact, so mixed modes land on relative keys. **Closest** also considers adjacent compatible keys in the same mode and picks the smallest shift from the original track. **Re-sync** means the keys have moved apart. Change **Camelot** to **Musical** or **Open Key** and cycle **All keys** to highlight related keys or turn colours off.
+
+## Prepare and perform
+
+- **Dual Browse** has two independent search fields and source menus. Select a left track and check **Match right to left**, or right-click any track in the main library and choose **Find Matches in Dual Browse**. Fit awards up to 45 points for key, 40 for tempo including half and double time, and 15 for genre. Missing fields earn no points. Select a local file and click its waveform to audition through split or multichannel Cue. The preview stays out of the master and recording.
+- **Sections** estimates changes from audio energy and timing. Jump immediately or use **Chain** to queue sections for upcoming boundaries. **Fill empty cues** keeps existing hot cues. For **Phrase Sync**, play both decks or pause both first. Check the beatgrid if the estimated boundaries sound early or late.
+- **Automix** includes individual level and balance controls for four prepared stems. The main crossfader and stem mutes still apply. Choose Sweep, Echo or Dissolve and a duration of 1–32 bars. **Blend tempo** moves between compatible tempos. Right-click local tracks to queue them or use **Add files**. Automix can replace the idle deck and keeps running with its panel closed. Press **Take over** for manual control.
+- **Looper** has eight layers with independent volume, a 16-step pattern, and manual, automatic or deck timing. Replace a kit sound with a local clip up to 30 seconds and set its beat count. Clip pitch follows speed. Patterns and clips last for the session. Closing the window keeps loops running.
+- **Send OSC** in Looper sends UDP to a chosen IPv4 address and port. The OSC bundle carries one float per address under `/sanguine/` for `bpm`, `beat`, `phase`, `deck`, `crossfader`, `level`, `looper` and `section`. Uncheck **Send OSC** to stop. The default is off.
+- **Cue Sync** is optional. Choose the same trusted shared folder on both Macs, for example in iCloud Drive. Each Mac needs its own copy of the audio. Every 30 seconds Sanguine exchanges audio IDs, cue and loop positions and revision information. Reload a track to use received changes. **Undo replacements** restores overwritten markers where possible. Turning sync off leaves the shared files in place.
+
 ## Crates, sets and playlists
 
 Start in **All Audio**. Click **+ New** beside Playlists or right-click a selection to create a playlist. Use Command-click for individual tracks and Shift-click for a range. Drag tracks onto a playlist or use **Add to Playlist**. Open a playlist and clear its search to reorder tracks by dragging. Right-click its name to rename, duplicate, move or delete it. Changes to a synced playlist become a local copy. A later sync can bring back a separate copy from the original source.
@@ -130,6 +145,8 @@ Run `sh tests/stems.sh` to test Standard and High Quality on a synthetic stereo 
 Run `sh tests/playlists.sh` for persistence and mixed sources, and `sh tests/tempo.sh` for beat detection and manual corrections.
 
 Additional offline tests include `sh tests/booth.sh` for cue routing and synthetic timecode, `sh tests/fx.sh` for effects, stems and key shifts, `sh tests/catalog.sh` for playlist imports and sampler storage, and `sh tests/library.sh` for marker persistence, smart crates and history. Set `SANGUINE_LIBRARY_UI=1` for the library window test.
+
+Run `sh tests/sections.sh`, `sh tests/mix.sh`, `sh tests/live.sh` and `sh tests/cue_sync.sh` for section timing, automatic transitions, Looper and OSC, and two isolated marker stores. The OSC test uses localhost. Physical routing, lighting equipment and cloud folder replication require separate testing.
 
 The version number glows green when a newer beta is available. Finish your set before clicking the update.
 

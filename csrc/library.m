@@ -90,6 +90,8 @@ static void flushChanges(void) {
     }
 }
 
+#import "cue_sync.h"
+
 void dj_library_open(void) {
     dispatch_sync(libraryQueue(),^{
         if (store) return;
@@ -121,11 +123,13 @@ void dj_library_open(void) {
         dispatch_source_set_timer(flushTimer,DISPATCH_TIME_NOW,150*NSEC_PER_MSEC,30*NSEC_PER_MSEC);
         dispatch_source_set_event_handler(flushTimer,^{ @autoreleasepool { flushChanges(); } });
         dispatch_resume(flushTimer);
+        cueStart();
     });
 }
 
 void dj_library_close(void) {
     dispatch_sync(libraryQueue(),^{
+        cueStop();
         if (flushTimer) { dispatch_source_cancel(flushTimer); flushTimer=nil; }
         flushChanges();
         sqlite3_close(store);
@@ -741,3 +745,6 @@ void dj_show_library(void) {
     [self refresh];
 }
 @end
+
+// Dual Browse shares localTracks and the serialized library queue.
+#import "browse_panel.h"

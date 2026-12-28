@@ -1,9 +1,35 @@
 #import "../csrc/library.m"
 #import <assert.h>
 #import <dlfcn.h>
+@implementation SGBrowse (Fixture)
+- (void)exerciseBrowser {
+    [self build];
+    NSArray *tracks=@[
+        @{@"path":@"",@"title":@"Test Alpha",@"artist":@"A",@"bpm":@120,@"key":@"8A",@"genre":@"House",@"source":@"Local"},
+        @{@"path":@"",@"title":@"Test Beta",@"artist":@"B",@"bpm":@60,@"key":@"9A",@"genre":@"house",@"source":@"SoFTTSeek"},
+        @{@"path":@"",@"title":@"Test Gamma",@"artist":@"C",@"bpm":@95,@"key":@"1A",@"genre":@"Trap",@"source":@"Local"}
+    ];
+    all=tracks;
+    for (int i=0;i<2;i++) [source[i] addItemsWithTitles:@[@"All Audio",@"Local",@"SoFTTSeek"]];
+    [self reload:0]; [self reload:1];
+    assert(table[0].numberOfRows==3 && table[1].numberOfRows==3);
+    match.state=NSControlStateValueOn;
+    [table[0] selectRowIndexes:[NSIndexSet indexSetWithIndex:0] byExtendingSelection:NO];
+    assert(table[1].numberOfRows==2 && [rows[1][0][@"score"] intValue]==92);
+    [source[1] selectItemAtIndex:2];
+    [self change:source[1]];
+    assert(table[1].numberOfRows==1 && table[0].numberOfRows==3);
+    filter[1].stringValue=@"none";
+    [self change:filter[1]];
+    assert(!table[1].numberOfRows && table[0].numberOfRows==3);
+    assert(browseScore(tracks[0],tracks[0])==100 && browseScore(@{},tracks[1])==0);
+    [panel close];
+}
+@end
 static void exercisePanel(void) {
     [NSApplication sharedApplication];
     [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+    [[SGBrowse new] exerciseBrowser];
     dj_show_library();
     [NSTimer scheduledTimerWithTimeInterval:.22 repeats:YES block:^(NSTimer *timer) {
         static int step=0;

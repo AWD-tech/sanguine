@@ -1,4 +1,7 @@
 #import "../csrc/playlists.m"
+void dj_browse_track(NSDictionary *row) { abort(); }
+void dj_open_mix(void) { abort(); }
+int dj_mix_enqueue(const char *path,const char *title,const char *artist,const char *genre) { abort(); }
 #import <assert.h>
 void dj_lib_add_local_file(const char *p) { abort(); }
 void dj_edit_tempo(const char *p) { abort(); }

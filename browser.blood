@@ -87,7 +87,7 @@ priv fn draw_saved_rows(s: AppState, vw: f32, mut v: ui.View<Msg>) {
         let la = !t.path.is_empty() && s.decks[s.deck_base.to_u64()].path == t.path
         let lb = !t.path.is_empty() && s.decks[s.deck_base.to_u64()+1].path == t.path
         let mark = if pos == i.to_i32() { 1 } else if pos == i.to_i32()+1 && (i+1 == s.list_rows.len() || shown == start + PAGE_SIZE) { 2 } else { 0 }
-        draw_dj_track_row(s.skin, s.deck_base, (shown-1).to_u64(), vw, t, title_max, row_selected(s, t.index), la, lb, is_track_played(s, t.path), false, 0, "", mark, mut v)
+        draw_dj_track_row(s.skin, s.key_format, row_key_lights(s, t), s.deck_base, (shown-1).to_u64(), vw, t, title_max, row_selected(s, t.index), la, lb, is_track_played(s, t.path), false, 0, "", mark, mut v)
     }
     if shown == 0 {
         let empty = v.style(ui.Style {}.with_color(readable(s.skin.text_dim, s.skin.row_a)).with_pad_all(16.0).with_font(ui.Font.sized(12.0, ui.FACE_REGULAR)))

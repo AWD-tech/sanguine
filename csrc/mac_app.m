@@ -146,3 +146,19 @@ const char *dj_install_update(const char *url, const char *version, const char *
 }
 
 #import "fx_panel.h"
+#import "mix_panel.h"
+
+// Store only small, bounded UI preferences. Audio state is session-only.
+static NSString *workflowPref(int index) {
+    return [NSString stringWithFormat:@"Sanguine.Workspace.%d",index];
+}
+int dj_pref_read(int index) {
+    return (int)[NSUserDefaults.standardUserDefaults integerForKey:workflowPref(index)];
+}
+void dj_pref_write(int index,int value) {
+    [NSUserDefaults.standardUserDefaults setInteger:value forKey:workflowPref(index)];
+}
+
+#import "sections_panel.h"
+
+#import "live_panel.h"

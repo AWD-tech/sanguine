@@ -1,0 +1,211 @@
+namespace blood_dj
+
+priv fn workspace_bound(x: f32, low: f32, high: f32) -> f32 {
+    if x < low || high < low { low } else if x > high { high } else { x }
+}
+
+priv fn workspace_height(s: AppState, h: f32) -> f32 {
+    let timeline = s.view_mode == ViewMode.Timeline
+    let want = if s.bay_size > 0.0 { s.bay_size } else { deck_bay_height(h, timeline) }
+    let reserve = 470.0 + (if s.show_quick_sb && s.view_mode != ViewMode.Soundboard { 72.0 } else { 0.0 }) + (if s.show_shortcuts { 30.0 } else { 0.0 })
+    workspace_bound(want, if timeline && !s.four { 146.0 } else { 196.0 }, h - reserve)
+}
+
+priv fn workspace_sidebar(s: AppState, w: f32) -> f32 {
+    let want = if s.side_size > 0.0 { s.side_size } else if w < 1280.0 { 184.0 } else { 204.0 }
+    workspace_bound(want, 178.0, workspace_bound(w - 950.0, 178.0, 390.0))
+}
+
+priv fn lane_shift(s: AppState, h: f32) -> f32 {
+    let limit = (h - 36.0) * 0.5 - 48.0
+    workspace_bound(s.lane_offset, 0.0 - limit, limit)
+}
+
+priv fn restore_workspace(mut s: AppState) needs { DjNative } {
+    s.bay_size = DjNative.dj_pref_read(0).to_f32()
+    s.side_size = DjNative.dj_pref_read(1).to_f32()
+    s.lane_offset = DjNative.dj_pref_read(2).to_f32()
+    s.key_format = DjNative.dj_pref_read(3) % 3
+    s.lights = DjNative.dj_pref_read(4) % 3
+    s.closest = DjNative.dj_pref_read(5) == 1
+    let mode = DjNative.dj_pref_read(6)
+    s.four = mode == 1
+    s.library_large = mode == 2
+    s.prefs_loaded = true
+}
+
+priv fn display_key(format: i32, num: i32, maj: i32) -> str {
+    if num < 1 || num > 12 { return "--" }
+    if format == 1 { return camelot_musical_key(num, maj) }
+    if format == 2 {
+        let suffix = if maj == 1 { "d" } else { "m" }
+        return "${1+(num+4)%12}${suffix}"
+    }
+    camelot_label(num, maj)
+}
+
+priv fn row_key_lights(s: AppState, t: TrackInfo) -> i32 {
+    if s.lights != 1 { return s.lights }
+    let side = if s.harmonic_filter_deck >= 0 { s.harmonic_filter_deck } else { s.suggest_ref_deck }
+    let d = s.decks[(s.deck_base + (if side == 1 { 1 } else { 0 })).to_u64()]
+    if d.has_track && is_key_harmonic(d.cam_num, d.cam_maj, t.cam_num, t.cam_maj) { 0 } else { 2 }
+}
+
+priv fn key_partner(deck: i32) -> i32 {
+    if deck % 2 == 0 { deck + 1 } else { deck - 1 }
+}
+
+priv fn adjust_key(mut s: AppState, deck: i32, action: i32) needs { DjNative } {
+    if deck < 0 || deck > 3 { return }
+    let idx = deck.to_u64()
+    let other = key_partner(deck)
+    let sync = action == 2
+    let param = if sync { if s.closest { 8 } else { 6 } } else { 5 }
+    let value = if sync { other } else if action == 0 { 0 } else { DjNative.dj_fx_get(deck, 5) + action }
+    if DjNative.dj_fx_set(deck, param, value) == 0 {
+        s.status_banner = if sync { "Key sync needs two analysed tracks and internal playback" } else { "Load a track · key range ±12 semitones · internal playback only" }
+        return
+    }
+    let steps = DjNative.dj_fx_get(deck, 5)
+    s.decks[idx].key_steps = steps
+    s.decks[idx].key_synced = sync
+    s.decks[idx].cam_num = DjNative.dj_deck_camelot_num(deck)
+    let label = display_key(s.key_format, s.decks[idx].cam_num, s.decks[idx].cam_maj)
+    let relative = sync && s.decks[idx].cam_maj != s.decks[other.to_u64()].cam_maj
+    s.status_banner = if relative { "Deck ${deck+1} · ${label} · Relative key preserves major/minor" } else { "Deck ${deck+1} · ${label} · ${steps} semitones" }
+}
+
+priv fn deck_key_controls(s: AppState, deck: i32, mut v: ui.View<Msg>) {
+    let d = s.decks[deck.to_u64()]
+    let other = s.decks[key_partner(deck).to_u64()]
+    let ok = d.has_track && other.has_track && d.cam_num > 0 && (if s.closest { is_key_harmonic(d.cam_num, d.cam_maj, other.cam_num, other.cam_maj) } else { d.cam_num == other.cam_num })
+    let label = if !d.key_synced { "KEY SYNC" } else if !ok { "RE-SYNC" } else if d.cam_maj != other.cam_maj { "RELATIVE" } else { "MATCHED" }
+    let shift = if d.key_steps > 0 { "+${d.key_steps}" } else { "${d.key_steps}" }
+    let key = display_key(s.key_format, d.cam_num, d.cam_maj)
+    v.row("key-controls-${deck}", ui.Box { w: .Fixed { pt: 199.0 }, h: .Fill, gap: 2.0 }) { mut v =>
+        for a in [-1i32, 0, 1, 2] {
+            let width = if a == 0 { 64.0 } else if a == 2 { 73.0 } else { 28.0 }
+            let text = if a == 0 { "${key}  ${shift}" } else if a == 2 { label } else if a < 0 { "−" } else { "+" }
+            let bg = if a == 2 && d.key_synced { if ok { s.skin.green } else { s.skin.amber } } else if a == 0 { s.skin.well_bg } else { s.skin.btn }
+            v.row("slot-${a}", ui.Box { w: .Fixed { pt: width }, h: .Fill }) { mut v =>
+                stem_button(s.skin, "key", text, bg, Msg.KeyAdjust { deck, action: a }, mut v)
+            }
+        }
+    }
+}
+
+priv fn draw_workflow(s: AppState, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style {}.with_bg(s.skin.deck_bg).with_pad_xy(7.0, 3.0))
+    v.row("workflow", ui.Box { style: st, w: .Fill, h: .Fixed { pt: 30.0 }, gap: 4.0 }) { mut v =>
+        deck_key_controls(s, s.deck_base, mut v)
+        stem_button(s.skin, "sections", "Sections", s.skin.btn, Msg.OpenSections, mut v)
+        stem_button(s.skin, "mix", "Automix", s.skin.btn, Msg.OpenMix, mut v)
+        stem_button(s.skin, "live", "Looper", s.skin.btn, Msg.OpenLive, mut v)
+        stem_button(s.skin, "browse", "Dual Browse", s.skin.btn, Msg.OpenBrowser, mut v)
+        stem_button(s.skin, "share", "Cue Sync", s.skin.btn, Msg.OpenCueSync, mut v)
+        stem_button(s.skin, "layout", if s.library_large { "Prep" } else if s.four { "4 Decks" } else { "2 Decks" }, s.skin.btn_hover, Msg.CycleLayout, mut v)
+        stem_button(s.skin, "mode", if s.closest { "Closest" } else { "Exact" }, s.skin.btn, Msg.ToggleClosest, mut v)
+        stem_button(s.skin, "format", if s.key_format == 1 { "Musical" } else if s.key_format == 2 { "Open Key" } else { "Camelot" }, s.skin.btn, Msg.CycleKeyFormat, mut v)
+        stem_button(s.skin, "lights", if s.lights == 1 { "Related" } else if s.lights == 2 { "Colour off" } else { "All keys" }, s.skin.btn, Msg.CycleKeyLights, mut v)
+        deck_key_controls(s, s.deck_base+1, mut v)
+    }
+}
+
+priv fn draw_grip(skin: Skin, panel: i32, current: f32, mut v: ui.View<Msg>) {
+    let vertical = panel == 1
+    let st = v.style(ui.Style {}.with_bg(skin.well_bg).with_hover_bg(skin.serato_blue))
+    v.row("divider-${panel}", ui.Box { style: st, w: if vertical { .Fixed { pt: 7.0 } } else { .Fill }, h: if vertical { .Fill } else { .Fixed { pt: 7.0 } }, align: .Center, justify: .Center }) { mut v =>
+        v.on_drag { ev =>
+            let delta = if vertical { ev.dx } else { ev.dy }
+            match ev.kind {
+                ui.DragKind.Start => Option.Some(Msg.PanelStart { size: current })
+                ui.DragKind.Move => Option.Some(Msg.PanelResize { panel, delta, done: false })
+                ui.DragKind.End => Option.Some(Msg.PanelResize { panel, delta, done: true })
+                ui.DragKind.Cancel => Option.Some(Msg.PanelResize { panel, delta: 0.0, done: false })
+            }
+        }
+        v.rect("grip", ui.Box { style: v.style(ui.Style {}.with_bg(readable(skin.muted, skin.well_bg)).with_radius(1.0)), w: .Fixed { pt: if vertical { 2.0 } else { 42.0 } }, h: .Fixed { pt: if vertical { 42.0 } else { 2.0 } } })
+    }
+}
+
+priv fn draw_four(s: AppState, mut v: ui.View<Msg>) {
+    for i in 0..4 {
+        let deck = i.to_i32()
+        let base = deck - deck % 2
+        let d = s.decks[i]
+        let drop = if s.dragging is .Some(t) { t.target_deck == 4 + deck } else { false }
+        let accent = if deck % 2 == 0 { s.skin.red } else { s.skin.serato_blue }
+        let bg = s.skin.deck_hdr
+        let st = v.style(ui.Style {}.with_bg(bg).with_border(if drop { 3.0 } else { 1.0 }, if drop || base == s.deck_base { accent } else { s.skin.border }).with_pad_xy(6.0, 6.0))
+        v.row("channel-${i}", ui.Box { style: st, w: .Fill, h: .Fill, align: .Center, gap: 5.0 }) { mut v =>
+            draw_vertical_vu(s.skin, "vu", d.vu_l, d.vu_r, d.vu_peak_l, d.vu_peak_r, 12.0, 146.0, mut v)
+            v.col("controls", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 6.0 }) { mut v =>
+                let title = if drop { "Drop here" } else if d.loading { "Loading…" } else if d.has_track { clip_str(d.title, 23) } else { "Empty" }
+                v.row("title", ui.Box { w: .Fill, h: .Fixed { pt: 26.0 } }) { mut v =>
+                    stem_button(s.skin, "focus", "${deck+1}   ${title}", if base == s.deck_base { accent } else { s.skin.btn }, Msg.ChoosePair { base }, mut v)
+                }
+                let bpm = std.text.fmt_f32_fixed(d.bpm * (1.0 + d.pitch), 1)
+                let time = fmt_mmss(d.pos_sec)
+                let dur = fmt_mmss(d.dur_sec)
+                let info = v.style(ui.Style {}.with_color(readable(s.skin.text, bg)).with_font(ui.Font.sized(12.0, ui.FACE_TABULAR_MONO)))
+                v.text("time", "${bpm} BPM   ${time} / ${dur}", info)
+                v.row("key", ui.Box { w: .Fill, h: .Fixed { pt: 24.0 }, justify: .Center }) { mut v =>
+                    deck_key_controls(s, deck, mut v)
+                }
+                v.row("transport", ui.Box { w: .Fill, h: .Fixed { pt: 30.0 }, gap: 3.0 }) { mut v =>
+                    stem_button(s.skin, "cue", "CUE", s.skin.btn, Msg.Cue { deck }, mut v)
+                    stem_button(s.skin, "play", if d.playing { "PAUSE" } else { "PLAY" }, if d.playing { s.skin.green } else { s.skin.btn }, Msg.TogglePlay { deck }, mut v)
+                    stem_button(s.skin, "sync", "SYNC", if d.synced { s.skin.serato_blue } else { s.skin.btn }, if d.synced { Msg.UnsyncDeck { deck } } else { Msg.SyncDeck { deck } }, mut v)
+                    stem_button(s.skin, "loop", "LOOP", if d.loop_active { s.skin.amber } else { s.skin.btn }, Msg.ToggleLoop { deck }, mut v)
+                }
+                v.row("pads", ui.Box { w: .Fill, h: .Fixed { pt: 24.0 }, gap: 2.0 }) { mut v =>
+                    for n in 0..8 {
+                        stem_button(s.skin, "hot-${n}", "${n+1}", if d.hot_cues[n] >= 0.0 { accent } else { s.skin.btn }, Msg.HotCue { deck, slot: n.to_i32(), clear: false }, mut v)
+                    }
+                }
+            }
+            draw_vol_fader(s.skin, deck, d.gain, true, mut v)
+        }
+    }
+}
+
+test "keys preserve mode in all three notations" {
+    assert display_key(0, 8, 0) == "8A"
+    assert display_key(1, 8, 0) == "Am"
+    assert display_key(1, 8, 1) == "C"
+    assert display_key(2, 8, 0) == "1m"
+    assert display_key(2, 7, 1) == "12d"
+    assert display_key(2, 0, 1) == "--"
+}
+
+test "resized channels and library stay targetable at minimum size" {
+    let s = make_test_state()
+    s.win_h = 760.0
+    s.win_w = 1200.0
+    s.bay_size = 900.0
+    s.side_size = 800.0
+    s.lane_offset = -900.0
+    let shell = ui.FakeShell {}
+    let root = ui.Id.root().child("root")
+    for four in [true, false] {
+        s.four = four
+        s.deck_base = 2
+        let w = ui.Scene.open<Msg>(12288, s.win_w, s.win_h)
+        let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw_app)
+        let bay = root.child("deck-bay")
+        let side = w.slab.shown.presented[w.slab.shown.find(root.child("browser-split").child("sidebar")) ?? 999999u64]
+        assert side.w <= 251.0 && side.h > 48.0
+        if four {
+            for i in 0..4 {
+                let slot = w.slab.shown.presented[w.slab.shown.find(bay.child("channel-${i}")) ?? 999999u64]
+                assert hit_test_deck_drop(s, slot.x + slot.w * 0.5, slot.y + 22.0) == 4 + i.to_i32()
+            }
+        } else {
+            let waves = bay.child("bay-wfs")
+            let a = w.slab.shown.presented[w.slab.shown.find(waves.child("cwf-wrap-A")) ?? 999999u64]
+            let b = w.slab.shown.presented[w.slab.shown.find(waves.child("cwf-wrap-B")) ?? 999999u64]
+            assert a.h >= 46.0 && b.h > a.h
+            assert hit_test_deck_drop(s, b.x + 12.0, b.y + 1.0) == 1
+        }
+    }
+}

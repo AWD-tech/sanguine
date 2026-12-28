@@ -92,7 +92,8 @@ int dj_fx_set(int di, int parameter, int value) {
             if ((unsigned)value>90) goto done;
             f.feedback=value;
             break;
-        case FX_SYNC: {
+        case FX_SYNC:
+        case FX_CLOSEST: {
             if ((unsigned)value>=DJ_DECKS || value==di || booth_controlled(di) || booth_controlled(value)) goto done;
             Deck *other=&G.decks[value];
             if (!other->active || !other->active->camelot_num || !d->active->camelot_num) goto done;
@@ -100,6 +101,15 @@ int dj_fx_set(int di, int parameter, int value) {
             // Preserve major/minor. A mode mismatch lands on its relative key.
             int distance=(7*(target-d->active->camelot_num)+96)%12;
             value=distance>6 ? distance-12 : distance;
+            // Also consider compatible fifths for the same mode. Prefer
+            // the exact key on ties, and never transpose across modes.
+            if (parameter==FX_CLOSEST && d->active->camelot_maj==other->active->camelot_maj) {
+                for (int sign=-1;sign<=1;sign+=2) {
+                    int alt=(distance+12+sign*7)%12;
+                    if (alt>6) alt-=12;
+                    if (abs(alt)<abs(value)) value=alt;
+                }
+            }
             // A nonzero key change always uses tempo-independent grain reads.
             d->key_lock=true;
             f.semitones=value;

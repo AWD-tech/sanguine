@@ -1,5 +1,7 @@
 // Included by dj_engine.c. AudioTrackBuf owns the PCM and the analysis. A
 // duplicate shares both but has its own mask, fades and transport position.
+static float mix_balance[2][4];
+
 static AudioTrackBuf *stem_owner(AudioTrackBuf *tb) {
     return tb && tb->owner ? tb->owner : tb;
 }
@@ -223,7 +225,11 @@ void dj_stem_action(int di,int action) {
 // Smooth each mute once per output frame, including overlapping WSOLA grains.
 static inline void fade_stems(Deck *d) {
     for (int i=0; i<4; i++) {
-        float target=(d->fx.stem_mask>>i)&1;
+        int di=(int)(d-G.decks);
+        float cross=mix_balance[di/2][i];
+        float attenuation=fmaxf(0,(di&1)?-cross:cross);
+        float target=(d->fx.stem_mask&(1<<i)) ? 1 :
+            1-(1-d->fx.stem_trim[i])*(1-attenuation);
         float *gain=&d->fx.stem_mute[i];
         *gain+=fminf(1.f/240,fmaxf(-1.f/240,target-*gain));
     }

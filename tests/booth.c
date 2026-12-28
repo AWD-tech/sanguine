@@ -71,6 +71,61 @@ static void render_cue(void) {
     track_buf_release(source);
 }
 
+static void preview_cue(void) {
+    char path[]="/tmp/sanguine-preview-XXXXXX.wav";
+    int fd=mkstemps(path,4);
+    assert(fd>=0);
+    FILE *fixture=fdopen(fd,"w");
+    int16_t pcm[8192];
+    for (int i=0;i<8192;i++) pcm[i]=i<4096?8192:16384;
+    assert(fixture && write_wav_header(fixture,sizeof pcm));
+    assert(fwrite(pcm,1,sizeof pcm,fixture)==sizeof pcm && !fclose(fixture));
+    float bins[AUDITION_BINS];
+    uint64_t stale=dj_audition_clear(),ticket=dj_audition_clear();
+    assert(!dj_audition_load(stale,path,bins));
+    assert(dj_audition_load(ticket,path,bins));
+    assert(!unlink(path));
+    assert(fabsf(bins[0]-.25f)<.001f && fabsf(bins[AUDITION_BINS-1]-.5f)<.001f);
+    assert(!dj_audition_play(-1) && !dj_audition_play(1));
+    float out[512*4];
+    AudioBufferList list={.mNumberBuffers=1,.mBuffers={{4,sizeof out,out}}};
+    for (int mode=BoothSplit;mode<=BoothPairs;mode++) {
+        booth.mode=mode;
+        memset(booth.delay,0,sizeof booth.delay);
+        int channels=booth_channels();
+        list.mBuffers[0].mNumberChannels=channels;
+        assert(dj_audition_play(.5f) && dj_audition_position()==.5f);
+        // Pre-fill the recording ring with nonzero samples so unwritten
+        // frames can't pass the isolation check by accident.
+        memset(G.rec_ring,0x55,1024*sizeof(int16_t));
+        atomic_store(&G.rec_w_idx,0);
+        atomic_store(&G.recording,true);
+        assert(!audio_render_cb(NULL,NULL,NULL,0,512,&list));
+        atomic_store(&G.recording,false);
+        assert(atomic_load(&G.rec_w_idx)==512 && dj_audition_position()==.625f);
+        for (int i=0;i<512;i++) {
+            assert(!out[channels*i] && !G.rec_ring[2*i] && !G.rec_ring[2*i+1]);
+            if (mode==BoothPairs) assert(!out[4*i+1]);
+            if (i>=DJ_LIM_LOOKAHEAD) {
+                assert(out[channels*i+channels-1]>.3f);
+                if (mode==BoothPairs) assert(out[4*i+2]>.3f);
+            }
+        }
+        booth.mode=BoothStereo;
+        list.mBuffers[0].mNumberChannels=2;
+        assert(!audio_render_cb(NULL,NULL,NULL,0,512,&list));
+        for (int i=0;i<1024;i++) assert(!out[i]);
+        assert(dj_audition_position()<0 && !dj_audition_play(0));
+    }
+    booth.mode=BoothPairs;
+    assert(dj_audition_play(.99f));
+    list.mBuffers[0].mNumberChannels=4;
+    assert(!audio_render_cb(NULL,NULL,NULL,0,512,&list));
+    assert(dj_audition_position()<0);
+    dj_audition_clear();
+    assert(!dj_audition_play(0));
+}
+
 static void timecode(void) {
     float pcm[4096*4]={0};
     int rates[]={44100,48000,96000},carriers[]={1000,1200,2000};
@@ -109,6 +164,7 @@ static void timecode(void) {
 int main(void) {
     routing();
     render_cue();
+    preview_cue();
     timecode();
-    puts("PASS independent pre-fader cue, split and multichannel audio, 45 carrier tests, inversion and signal loss");
+    puts("PASS pre-fader cue, preview isolation from master and recording, split and multichannel audio, 45 carrier tests, inversion and signal loss");
 }

@@ -122,7 +122,7 @@ priv fn open_list(mut s: AppState, index: i32) needs { DjNative } {
 
 pub fn row_matches(s: AppState, t: TrackInfo) -> bool {
     let q = s.search_field.value.trim()
-    q.is_empty() || str_contains_ci(t.title, q) || str_contains_ci(t.artist, q) || str_contains_ci(t.genre, q) || str_contains_ci(camelot_label(t.cam_num, t.cam_maj), q)
+    q.is_empty() || str_contains_ci(t.title, q) || str_contains_ci(t.artist, q) || str_contains_ci(t.genre, q) || str_contains_ci(display_key(s.key_format, t.cam_num, t.cam_maj), q)
 }
 
 pub fn row_selected(s: AppState, id: i32) -> bool {
