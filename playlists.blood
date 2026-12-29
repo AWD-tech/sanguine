@@ -249,7 +249,8 @@ pub fn drop_list(s: AppState, x: f32, y: f32) -> i32 {
 
 pub fn insertion_at(s: AppState, x: f32, y: f32) -> i32 {
     if s.active_list < 0 || !s.search_field.value.is_empty() || !inside_box(s.table_clip, x, y) { return -1 }
-    let pos = ((y - s.table_y + 12.0) / 24.0).to_i32() + s.page * PAGE_SIZE
+    let row_h = track_height(library_zoom(s, s.win_w))
+    let pos = ((y - s.table_y + row_h * 0.5) / row_h).to_i32() + s.page * PAGE_SIZE
     let end = (s.page + 1) * PAGE_SIZE
     if pos > s.list_rows.len().to_i32() { s.list_rows.len().to_i32() } else if pos > end { end } else { pos }
 }

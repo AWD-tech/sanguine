@@ -40,7 +40,7 @@ Use audio you have permission to play and record. For optional YouTube tools, in
 
 ## Set up your workspace
 
-Click **2 Decks** to cycle through **4 Decks** and **Prep**. In the four-deck layout, click a channel title to focus its pair or drag a track directly onto a channel. Prep gives the library more space. Drag the handles between the waveforms, above the library and beside the sidebar. Sanguine remembers the layout and divider positions.
+Click **2 Decks** to cycle through **4 Decks** and **Prep**. In the four-deck layout, click a channel title to focus its pair or drag a track directly onto a channel. Prep gives the library more space. Drag the handles between the waveforms, above the library and beside the sidebar. The mixer and library adapt as you resize the window or enter fullscreen. Use **A−** and **A+** above the track list to adjust text size. **Auto** restores automatic sizing. Sanguine remembers divider positions and text adjustments separately for each display.
 
 Click the song key on the mixer, in the deck header or in the main library to switch between Camelot and musical names. **8B** becomes **Cmaj**, and **3A** becomes **Bbmin**. Click again to switch back. The display choice applies across the app and persists after you quit. Shift-click a mixer key for Open Key.
 

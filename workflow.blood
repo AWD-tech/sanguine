@@ -4,15 +4,53 @@ priv fn workspace_bound(x: f32, low: f32, high: f32) -> f32 {
     if x < low || high < low { low } else if x > high { high } else { x }
 }
 
-priv fn workspace_height(s: AppState, h: f32) -> f32 {
+// AppKit reports usable points. Horizontal space can grow even on short ultrawide displays.
+pub struct MixerSize {
+    pub compact: bool = true
+    pub width: f32 = 1.0
+    pub scale: f32 = 1.0
+}
+
+priv fn mixer_size(w: f32, h: f32, timeline: bool) -> MixerSize {
+    let available = w - (if timeline { 36.0 } else { 0.0 })
+    let compact = available < 1440.0
+    let width = workspace_bound(available / (if compact { 1200.0 } else { 1440.0 }), 1.0, 2.4)
+    let scale = workspace_bound(1.0 + (h - 760.0) / 480.0, 1.0, workspace_bound(width, 1.0, 1.8))
+    MixerSize { compact, width, scale }
+}
+
+priv fn mixer_height(size: MixerSize) -> f32 {
+    108.0 * size.scale
+}
+
+priv fn library_zoom(s: AppState, w: f32) -> f32 {
+    let auto_zoom = workspace_bound((w - 1440.0) / 240.0, 0.0, 4.0)
+    let base = workspace_bound(s.skin.text_zoom + auto_zoom, -1.5, 5.0)
+    workspace_bound(base + s.text_adjust.to_f32(), -1.5, 5.0)
+}
+
+priv fn adjust_library_text(mut s: AppState, delta: i32) {
+    let zoom = library_zoom(s, s.win_w)
+    if delta == 0 {
+        s.text_adjust = 0
+    } else if (delta > 0 && zoom < 5.0) || (delta < 0 && zoom > -1.5) {
+        s.text_adjust = workspace_bound((s.text_adjust + delta).to_f32(), -7.0, 7.0).to_i32()
+    }
+}
+
+priv fn track_height(zoom: f32) -> f32 {
+    24.0 + workspace_bound(zoom, 0.0, 5.0) * 2.0
+}
+
+priv fn workspace_height(s: AppState, w: f32, h: f32) -> f32 {
     let timeline = s.view_mode == ViewMode.Timeline
     let want = if s.bay_size > 0.0 { s.bay_size } else { deck_bay_height(h, timeline) }
-    let reserve = 470.0 + (if s.show_quick_sb && s.view_mode != ViewMode.Soundboard { 72.0 } else { 0.0 }) + (if s.show_shortcuts { 30.0 } else { 0.0 })
+    let reserve = 362.0 + mixer_height(mixer_size(w, h, timeline)) + (if s.show_quick_sb && s.view_mode != ViewMode.Soundboard { 72.0 } else { 0.0 }) + (if s.show_shortcuts { 30.0 } else { 0.0 })
     workspace_bound(want, if timeline && !s.four { 146.0 } else { 196.0 }, h - reserve)
 }
 
 priv fn workspace_sidebar(s: AppState, w: f32) -> f32 {
-    let want = if s.side_size > 0.0 { s.side_size } else if w < 1280.0 { 184.0 } else { 204.0 }
+    let want = if s.side_size > 0.0 { s.side_size } else if w < 1280.0 { 184.0 } else { 204.0 + workspace_bound(library_zoom(s, w), 0.0, 5.0) * 10.0 }
     workspace_bound(want, 178.0, workspace_bound(w - 950.0, 178.0, 390.0))
 }
 
@@ -21,10 +59,15 @@ priv fn lane_shift(s: AppState, h: f32) -> f32 {
     workspace_bound(s.lane_offset, 0.0 - limit, limit)
 }
 
-priv fn restore_workspace(mut s: AppState) needs { DjNative } {
+priv fn restore_display(mut s: AppState) needs { DjNative } {
     s.bay_size = DjNative.dj_pref_read(0).to_f32()
     s.side_size = DjNative.dj_pref_read(1).to_f32()
     s.lane_offset = DjNative.dj_pref_read(2).to_f32()
+    s.text_adjust = workspace_bound(DjNative.dj_pref_read(7).to_f32(), -7.0, 7.0).to_i32()
+}
+
+priv fn restore_workspace(mut s: AppState) needs { DjNative } {
+    restore_display(mut s)
     s.key_format = DjNative.dj_pref_read(3) % 3
     s.lights = DjNative.dj_pref_read(4) % 3
     s.closest = DjNative.dj_pref_read(5) == 1
@@ -196,7 +239,7 @@ priv fn draw_four(s: AppState, mut v: ui.View<Msg>) {
                     }
                 }
             }
-            draw_vol_fader(s.skin, deck, d.gain, true, mut v)
+            draw_vol_fader(s.skin, deck, d.gain, MixerSize {}, mut v)
         }
     }
 }
@@ -271,5 +314,62 @@ test "clicking mixer and library keys toggles notation and preserves pitch" {
         w.input_with(mut s, ui.Input.Up { x, y }, draw_app, test_on_msg)
         assert s.key_format == 1 - before
         assert s.decks[0].key_steps == -1 && s.decks[0].cam_num == 8
+    }
+}
+
+test "loop buttons fill spare space and stay clickable across window sizes" {
+    let s = make_test_state()
+    let shell = ui.FakeShell {}
+    let root = ui.Id.root().child("root")
+    let mixer = root.child("mixer-strip")
+    let half = mixer.child("mx-half-A")
+    let bank = half.child("lp-A")
+    let beat = bank.child("lp-body-A").child("lpr-A").child("lpb-A-16")
+    let widths = [1200.0f32, 1470.0, 1920.0, 2560.0, 3440.0]
+    let heights = [760.0f32, 923.0, 1080.0, 1440.0, 760.0]
+    for i in 0..5 {
+        s.win_w = widths[i]
+        s.win_h = heights[i]
+        for timeline in [true, false] {
+            s.view_mode = if timeline { ViewMode.Timeline } else { ViewMode.Scope }
+            s.decks[0].loop_beats = 4
+            let w = ui.Scene.open<Msg>(12288, s.win_w, s.win_h)
+            let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw_app)
+            let btn = w.slab.shown.presented[w.slab.shown.find(beat) ?? 999999u64]
+            let lp = w.slab.shown.presented[w.slab.shown.find(bank) ?? 999999u64]
+            let cues = w.slab.shown.presented[w.slab.shown.find(half.child("hc-A")) ?? 999999u64]
+            let eq = w.slab.shown.presented[w.slab.shown.find(half.child("eqs-A")) ?? 999999u64]
+            let list = w.slab.shown.presented[w.slab.shown.find(root.child("browser-split")) ?? 999999u64]
+            assert btn.w >= 14.0 && btn.h >= 30.0 && list.h > 60.0
+            assert lp.x >= cues.x + cues.w - 1.0 && lp.x - cues.x - cues.w <= 8.0
+            assert eq.x >= lp.x + lp.w - 1.0 && eq.x - lp.x - lp.w <= 8.0
+            if s.win_w >= 1920.0 { assert btn.w > 28.0 }
+            if s.win_h >= 1080.0 { assert btn.h > 39.0 }
+            let x = btn.x + btn.w * 0.5
+            let y = btn.y + btn.h * 0.5
+            assert hit_test_deck_drop(s, x, y) == 0
+            w.input_with(mut s, ui.Input.Down { x, y }, draw_app, test_on_msg)
+            w.input_with(mut s, ui.Input.Up { x, y }, draw_app, test_on_msg)
+            assert s.decks[0].loop_beats == 16
+        }
+    }
+}
+
+test "library type responds to available points and can be adjusted or reset" {
+    let s = make_test_state()
+    let shell = ui.FakeShell {}
+    let w = ui.Scene.open<Msg>(12288, 1440.0, 900.0)
+    let controls = ui.Id.root().child("root").child("lib-toolbar").child("ltb-r").child("ltb-chips").child("text-controls")
+    assert library_zoom(s, 1920.0) > library_zoom(s, 1440.0)
+    let buttons = ["larger", "auto", "smaller", "auto"]
+    let expected = [1i32, 0, -1, 0]
+    for i in 0..4 {
+        let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw_app)
+        let r = w.slab.shown.presented[w.slab.shown.find(controls.child(buttons[i])) ?? 999999u64]
+        let x = r.x + r.w * 0.5
+        let y = r.y + r.h * 0.5
+        w.input_with(mut s, ui.Input.Down { x, y }, draw_app, test_on_msg)
+        w.input_with(mut s, ui.Input.Up { x, y }, draw_app, test_on_msg)
+        assert s.text_adjust == expected[i]
     }
 }

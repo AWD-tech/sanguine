@@ -39,6 +39,7 @@ extern service DjNative {
     fn dj_mix_position() -> f32 = "dj_mix_position"
     fn dj_fx_set(deck: i32, param: i32, value: i32) -> i32 = "dj_fx_set"
     fn dj_fx_get(deck: i32, param: i32) -> i32 = "dj_fx_get"
+    fn dj_display_changed() -> i32 = "dj_display_changed"
     fn dj_pref_read(index: i32) -> i32 = "dj_pref_read"
     fn dj_pref_write(index: i32, value: i32) = "dj_pref_write"
     fn dj_show_fx() = "dj_show_fx"

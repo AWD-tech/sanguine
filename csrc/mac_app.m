@@ -3,11 +3,40 @@
 #import "fx_api.h"
 #import "key_display.h"
 
+// Only the main Blood window selects a display profile. Auxiliary panels can
+// be on a different monitor. All callbacks and preference reads run on the UI thread.
+static NSString *workspaceDisplay;
+static BOOL displayChanged;
+static void selectDisplay(NSScreen *screen) {
+    NSNumber *number = screen.deviceDescription[@"NSScreenNumber"];
+    if (!number) return;
+    CFUUIDRef uuid = CGDisplayCreateUUIDFromDisplayID(number.unsignedIntValue);
+    NSString *name = uuid ? CFBridgingRelease(CFUUIDCreateString(NULL, uuid)) : number.stringValue;
+    if (uuid) CFRelease(uuid);
+    if (![workspaceDisplay isEqual:name]) {
+        workspaceDisplay = name;
+        displayChanged = YES;
+    }
+}
+
+int dj_display_changed(void) {
+    BOOL changed = displayChanged;
+    displayChanged = NO;
+    return changed;
+}
+
 // Blood uses a transparent native toolbar to align the traffic lights. AppKit
 // moves it to an opaque, separate window in fullscreen, above our Metal view.
 void dj_configure_window(void) {
     dj_fx_init();
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    selectDisplay(NSScreen.mainScreen);
+    for (NSString *event in @[NSWindowDidChangeScreenNotification, NSWindowDidBecomeMainNotification]) {
+        [center addObserverForName:event object:nil queue:nil usingBlock:^(NSNotification *note) {
+            NSWindow *window = note.object;
+            if ([window.toolbar.identifier isEqualToString:@"blood.unified"]) selectDisplay(window.screen);
+        }];
+    }
     __block NSToolbar *hiddenToolbar;
     [center addObserverForName:NSWindowWillEnterFullScreenNotification object:nil queue:nil
                     usingBlock:^(NSNotification *note) {
@@ -151,10 +180,23 @@ const char *dj_install_update(const char *url, const char *version, const char *
 
 // Store only small, bounded UI preferences. Audio state is session-only.
 static NSString *workflowPref(int index) {
-    return [NSString stringWithFormat:@"Sanguine.Workspace.%d",index];
+    NSString *key = [NSString stringWithFormat:@"Sanguine.Workspace.%d",index];
+    if (!workspaceDisplay || (index > 2 && index != 7)) return key;
+    return [key stringByAppendingFormat:@".%@", workspaceDisplay];
 }
 int dj_pref_read(int index) {
-    return (int)[NSUserDefaults.standardUserDefaults integerForKey:workflowPref(index)];
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    NSString *key = workflowPref(index);
+    // Migrate existing panel sizes to the first display only.
+    if (index >= 0 && index <= 2 && workspaceDisplay && ![defaults objectForKey:key]) {
+        NSString *legacy = [NSString stringWithFormat:@"Sanguine.Workspace.%d", index];
+        NSNumber *value = [defaults objectForKey:legacy];
+        if (value) {
+            [defaults setObject:value forKey:key];
+            [defaults removeObjectForKey:legacy];
+        }
+    }
+    return (int)[defaults integerForKey:key];
 }
 void dj_pref_write(int index,int value) {
     [NSUserDefaults.standardUserDefaults setInteger:value forKey:workflowPref(index)];

@@ -118,6 +118,7 @@ pub enum Msg {
     CycleKeyLights
     ToggleClosest
     KeyAdjust { deck: i32, action: i32 }
+    LibraryText { delta: i32 }
     PanelStart { size: f32 }
     PanelResize { panel: i32, delta: f32, done: bool }
     OpenLibrary
@@ -251,6 +252,7 @@ pub enum Msg {
 }
 
 pub struct AppState {
+    pub text_adjust: i32 = 0
     pub prefs_loaded: bool = false
     pub key_format: i32 = 0
     pub lights: i32 = 0
@@ -401,7 +403,7 @@ pub struct AppState {
     pub shot_taken: bool = false
 
     // OTA Beta Auto-Updater State
-    pub app_version: str = "0.7.1"
+    pub app_version: str = "0.7.2"
     pub ota_state: i32 = 0
     pub ota_latest_ver: str = ""
     pub ota_status: str = ""
@@ -557,9 +559,9 @@ pub fn hit_test_deck_drop(s: AppState, x: f32, y: f32) -> i32 {
     let timeline = s.view_mode == ViewMode.Timeline
     let top = 117.0 + (if s.show_shortcuts { 30.0 } else { 0.0 })
     let bay_top = top + 86.0
-    let bay_h = workspace_height(s, s.win_h)
+    let bay_h = workspace_height(s, s.win_w, s.win_h)
     let bay_end = bay_top + bay_h
-    if x < 0.0 || x >= s.win_w || y < top || y >= bay_end + 108.0 { return -1 }
+    if x < 0.0 || x >= s.win_w || y < top || y >= bay_end + mixer_height(mixer_size(s.win_w, s.win_h, timeline)) { return -1 }
     if y < bay_top || y >= bay_end {
         return if x < s.win_w * 0.5 { 0 } else { 1 }
     }
@@ -1189,12 +1191,16 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
             DjNative.dj_pref_write(5, if s.closest { 1 } else { 0 })
         }
         Msg.KeyAdjust { deck, action } => adjust_key(mut s, deck, action)
+        Msg.LibraryText { delta } => {
+            adjust_library_text(mut s, delta)
+            DjNative.dj_pref_write(7, s.text_adjust)
+        }
         Msg.PanelStart { size } => { s.panel_origin = size }
         Msg.PanelResize { panel, delta, done } => {
             let value = s.panel_origin + delta
             let size = if panel == 0 {
                 s.bay_size = if value < 1.0 { 1.0 } else { value }
-                s.bay_size = workspace_height(s, s.win_h)
+                s.bay_size = workspace_height(s, s.win_w, s.win_h)
                 s.bay_size
             } else if panel == 1 {
                 s.side_size = if value < 1.0 { 1.0 } else { value }
@@ -1202,7 +1208,7 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
                 s.side_size
             } else {
                 s.lane_offset = value
-                s.lane_offset = lane_shift(s, workspace_height(s, s.win_h))
+                s.lane_offset = lane_shift(s, workspace_height(s, s.win_w, s.win_h))
                 s.lane_offset
             }
             if done { DjNative.dj_pref_write(panel, size.to_i32()) }
@@ -1248,7 +1254,9 @@ pub fn handle_msg(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs 
                 s.wf_ov_sig_a = ""
                 s.wf_ov_sig_b = ""
             }
+            let changed_display = DjNative.dj_display_changed()
             if !s.prefs_loaded { restore_workspace(mut s) }
+            else if changed_display != 0 { restore_display(mut s) }
             s.classic_keys = DjNative.dj_key_layout() == 2
             s.play_keys = DjNative.dj_key_layout() == 1
             let old_a = s.decks[s.deck_base.to_u64()].wave_gen

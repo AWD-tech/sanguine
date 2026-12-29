@@ -5,11 +5,11 @@ priv fn list_button(skin: Skin, key: str, label: str, action: Msg, mut v: ui.Vie
     v.button_styled(key, label, st, action.clone())
 }
 
-priv fn draw_playlists(s: AppState, mut v: ui.View<Msg>) {
+priv fn draw_playlists(s: AppState, zoom: f32, mut v: ui.View<Msg>) {
     let target = if s.dragging is .Some(d) { drop_list(s, d.x, d.y) } else { -1 }
     let skin = s.skin
     v.row("playlist-actions", ui.Box { w: .Fill, h: .Fixed { pt: 24.0 }, align: .Center, justify: .SpaceBetween }) { mut v =>
-        draw_sidebar_section(skin, "collections", "PLAYLISTS", mut v)
+        draw_sidebar_section(skin, zoom, "collections", "PLAYLISTS", mut v)
         list_button(skin, "new-list", "+ New", Msg.ListManage { index: -1 }, mut v)
     }
     for i in 0..s.lists.len() {
@@ -17,9 +17,9 @@ priv fn draw_playlists(s: AppState, mut v: ui.View<Msg>) {
         let drop = target == i.to_i32()
         let bg = if drop { selection_fill(skin, skin.sidebar) } else if active { skin.btn } else { skin.sidebar }
         let st = v.style(ui.Style {}.with_bg(bg).with_hover_bg(if drop { bg } else { row_hover(bg, skin.row_hover) }).with_pad_xy(8.0, 2.0))
-        v.row("playlist-${i}", ui.Box { style: st, w: .Fill, h: .Fixed { pt: 22.0 }, align: .Center, gap: 5.0 }) { mut v =>
+        v.row("playlist-${i}", ui.Box { style: st, w: .Fill, h: .Fixed { pt: 22.0 + zoom }, align: .Center, gap: 5.0 }) { mut v =>
             v.on_click(Msg.ListOpen { index: i.to_i32() })
-            let text = v.style(ui.Style {}.with_color(readable(if active || drop { skin.text } else { skin.text_dim }, bg)).with_font(ui.Font.sized(11.0, if active || drop { ui.FACE_BOLD } else { ui.FACE_REGULAR })))
+            let text = v.style(ui.Style {}.with_color(readable(if active || drop { skin.text } else { skin.text_dim }, bg)).with_font(ui.Font.sized(11.0 + zoom, if active || drop { ui.FACE_BOLD } else { ui.FACE_REGULAR })))
             v.text("mark", if drop { "+" } else if active { "▶" } else { "♫" }, text)
             v.text_box("name", clip_str(s.lists[i].name, 19), .Fill, .Hug, text)
             v.text("count", "${s.lists[i].count}", text)
@@ -74,7 +74,7 @@ priv fn sync_bar(s: AppState, mut v: ui.View<Msg>) {
 }
 
 priv fn draw_saved_rows(s: AppState, vw: f32, mut v: ui.View<Msg>) {
-    let title_max = calc_title_max(vw)
+    let cols = library_columns(s, vw)
     let pos = if s.dragging is .Some(d) { insertion_at(s, d.x, d.y) } else { -1 }
     let start = s.page * PAGE_SIZE
     let shown: i32 = 0
@@ -87,7 +87,7 @@ priv fn draw_saved_rows(s: AppState, vw: f32, mut v: ui.View<Msg>) {
         let la = !t.path.is_empty() && s.decks[s.deck_base.to_u64()].path == t.path
         let lb = !t.path.is_empty() && s.decks[s.deck_base.to_u64()+1].path == t.path
         let mark = if pos == i.to_i32() { 1 } else if pos == i.to_i32()+1 && (i+1 == s.list_rows.len() || shown == start + PAGE_SIZE) { 2 } else { 0 }
-        draw_dj_track_row(s.skin, s.key_format, row_key_lights(s, t), s.deck_base, (shown-1).to_u64(), vw, t, title_max, row_selected(s, t.index), la, lb, is_track_played(s, t.path), false, 0, "", mark, mut v)
+        draw_dj_track_row(s.skin, s.key_format, row_key_lights(s, t), s.deck_base, (shown-1).to_u64(), cols, t, row_selected(s, t.index), la, lb, is_track_played(s, t.path), false, 0, "", mark, mut v)
     }
     if shown == 0 {
         let empty = v.style(ui.Style {}.with_color(readable(s.skin.text_dim, s.skin.row_a)).with_pad_all(16.0).with_font(ui.Font.sized(12.0, ui.FACE_REGULAR)))
@@ -129,6 +129,11 @@ test "mixed playlist accepts drops only in displayed rectangles" {
     assert insertion_at(s, s.table_clip.x+5.0, s.table_y+3.0) == 0
     assert insertion_at(s, s.table_clip.x+5.0, s.table_y+19.0) == 1
     assert insertion_at(s, s.table_clip.x+5.0, s.table_y+43.0) == 2
+    s.text_adjust = 5
+    let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw_app)
+    list_layout(mut s, w)
+    assert insertion_at(s, s.table_clip.x+5.0, s.table_y+43.0) == 1
+    assert insertion_at(s, s.table_clip.x+5.0, s.table_y+53.0) == 2
     s.search_field.set("SLICK")
     assert insertion_at(s, s.table_clip.x+5.0, s.table_y+3.0) == -1
     assert visible_track_indices(s).len() == 1
