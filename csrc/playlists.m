@@ -1,5 +1,6 @@
 // Main-thread library collections. Persist references only, never audio or search-result indexes.
 #import <AppKit/AppKit.h>
+#import "key_display.h"
 extern void dj_edit_tempo(const char *), dj_reanalyze_path(const char *);
 extern int dj_stem_prepare_path(const char *);
 extern void dj_load_spotify_saved(int,const char *,const char *);
@@ -211,7 +212,7 @@ static int editMix(NSDictionary *row,BOOL allowTempo) {
                      @"B major",@"F♯ major",@"D♭ major",@"A♭ major",@"E♭ major",@"B♭ major",@"F major",@"C major",@"G major",@"D major",@"A major",@"E major"];
     for (int i=0;i<24;i++) {
         NSString *key=[NSString stringWithFormat:@"%d%@",1+i%12,i<12?@"A":@"B"];
-        [keys addItemWithTitle:[NSString stringWithFormat:@"%@   ·   %@",key,notes[i]]];
+        [keys addItemWithTitle:[NSString stringWithFormat:@"%@   ·   %@",sgDisplayKey(key),notes[i]]];
         keys.lastItem.representedObject=key;
         if ([v[@"key"] isEqual:key]) [keys selectItem:keys.lastItem];
     }

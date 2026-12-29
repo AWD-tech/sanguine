@@ -85,6 +85,7 @@ static int browseScore(NSDictionary *ref, NSDictionary *row) {
     [panel center];
     NSView *content=panel.contentView;
     NSSplitView *split=[[NSSplitView alloc] initWithFrame:NSMakeRect(12,145,996,363)];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(keyFormatChanged:) name:SGKeyFormatChanged object:nil];
     split.vertical=YES;
     split.dividerStyle=NSSplitViewDividerStyleThin;
     split.autoresizingMask=NSViewWidthSizable|NSViewHeightSizable;
@@ -113,7 +114,7 @@ static int browseScore(NSDictionary *ref, NSDictionary *row) {
             NSTableColumn *col=[[NSTableColumn alloc] initWithIdentifier:key];
             col.title=[key isEqual:@"bpm"]?@"BPM":[key isEqual:@"score"]?@"Fit":key.capitalizedString;
             BOOL wide=[key isEqual:@"title"] || [key isEqual:@"artist"];
-            col.minWidth=wide?86:45;
+            col.minWidth=wide?80:([key isEqual:@"key"]?59:45);
             col.width=wide?([key isEqual:@"title"]?188:119):54;
             col.resizingMask=wide?NSTableColumnAutoresizingMask|NSTableColumnUserResizingMask:NSTableColumnUserResizingMask;
             col.editable=NO;
@@ -224,9 +225,18 @@ static int browseScore(NSDictionary *ref, NSDictionary *row) {
     [table[i] deselectAll:nil];
     rows[i]=next;
     [table[i] reloadData];
+    [self updateReference];
+}
+- (void)keyFormatChanged:(NSNotification *)note {
+    if (!panel.visible) return;
+    for (int i=0;i<2;i++) [table[i] reloadDataForRowIndexes:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange(0,rows[i].count)]
+        columnIndexes:[NSIndexSet indexSetWithIndex:[table[i] columnWithIdentifier:@"key"]]];
+    [self updateReference];
+}
+- (void)updateReference {
     reference.stringValue=!anchor?@"Select a left track to rank the right side by BPM, key and genre.":
-        [NSString stringWithFormat:@"%@ · %@  %@   %@ BPM   %@",ranking || match.state?@"Matching":@"Reference",anchor[@"title"],
-          [anchor[@"key"] length]?anchor[@"key"]:@"—",[anchor[@"bpm"] doubleValue]>0?anchor[@"bpm"]:@"—",anchor[@"genre"]?:@""];
+        [NSString stringWithFormat:@"%@ · %@  %@   %@ BPM   %@",match.state?@"Matching":@"Reference",anchor[@"title"],
+          sgDisplayKey(anchor[@"key"]),[anchor[@"bpm"] doubleValue]>0?anchor[@"bpm"]:@"—",anchor[@"genre"]?:@""];
 }
 - (void)change:(id)sender {
     if (sender==source[0] || sender==filter[0]) { anchor=nil; [self reload:0]; }
@@ -237,6 +247,7 @@ static int browseScore(NSDictionary *ref, NSDictionary *row) {
 - (NSInteger)numberOfRowsInTableView:(NSTableView *)view { return rows[view==table[1]].count; }
 - (id)tableView:(NSTableView *)view objectValueForTableColumn:(NSTableColumn *)col row:(NSInteger)n {
     id val=rows[view==table[1]][n][col.identifier];
+    if ([col.identifier isEqual:@"key"]) return sgDisplayKey(val);
     if ([col.identifier isEqual:@"bpm"]) return [val doubleValue]>0?[NSString stringWithFormat:@"%.1f",[val doubleValue]]:@"—";
     return val?:@"";
 }

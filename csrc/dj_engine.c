@@ -31,7 +31,7 @@
 #include "fx_api.h"
 #include "sections_api.h"
 
-#define DJ_APP_VERSION "0.7.0"
+#define DJ_APP_VERSION "0.7.1"
 #define DJ_ENV_BLOCK 64
 #define DJ_OTA_MANIFEST_URL "https://raw.githubusercontent.com/AWD-tech/sanguine/main/ota/manifest.json"
 

@@ -170,7 +170,7 @@ void dj_fx_init(void) {
         f.scope ? @"Only the selected part goes through the effect." :
         @"Choose a part above to apply the effect to that stem.";
     NSString *camelot=s.key?[NSString stringWithFormat:@"%d%c",s.key,s.major?'B':'A']:@"—";
-    key.stringValue=[NSString stringWithFormat:@"%@   %+d st",camelot,f.semitones];
+    key.stringValue=[NSString stringWithFormat:@"%@   %+d st",sgDisplayKey(camelot),f.semitones];
     step.enabled=s.loaded && !dvs;
     step.intValue=f.semitones;
     reset.enabled=s.loaded && f.semitones!=0;

@@ -75,6 +75,25 @@ priv fn adjust_key(mut s: AppState, deck: i32, action: i32) needs { DjNative } {
     s.status_banner = if relative { "Deck ${deck+1} · ${label} · Relative key preserves major/minor" } else { "Deck ${deck+1} · ${label} · ${steps} semitones" }
 }
 
+// Key labels only change notation. The signed pitch offset is a separate reset.
+priv fn toggle_key(format: i32) -> Msg {
+    Msg.SetKeyFormat { format: if format == 1 { 0 } else { 1 } }
+}
+
+// on_input attaches to the row just drawn. Plain clicks use its on_click action.
+priv fn key_shortcut(mut v: ui.View<Msg>) {
+    v.on_input { move ev =>
+        match ev.kind {
+            ui.InputKind.Down { button, .. } => {
+                if button == ui.Button.Left && ev.mods.shift {
+                    ui.Reply.Send(Msg.SetKeyFormat { format: 2 })
+                } else { ui.Reply.Pass }
+            }
+            _ => ui.Reply.Pass
+        }
+    }
+}
+
 priv fn deck_key_controls(s: AppState, deck: i32, mut v: ui.View<Msg>) {
     let d = s.decks[deck.to_u64()]
     let other = s.decks[key_partner(deck).to_u64()]
@@ -85,10 +104,24 @@ priv fn deck_key_controls(s: AppState, deck: i32, mut v: ui.View<Msg>) {
     v.row("key-controls-${deck}", ui.Box { w: .Fixed { pt: 199.0 }, h: .Fill, gap: 2.0 }) { mut v =>
         for a in [-1i32, 0, 1, 2] {
             let width = if a == 0 { 64.0 } else if a == 2 { 73.0 } else { 28.0 }
-            let text = if a == 0 { "${key}  ${shift}" } else if a == 2 { label } else if a < 0 { "−" } else { "+" }
-            let bg = if a == 2 && d.key_synced { if ok { s.skin.green } else { s.skin.amber } } else if a == 0 { s.skin.well_bg } else { s.skin.btn }
-            v.row("slot-${a}", ui.Box { w: .Fixed { pt: width }, h: .Fill }) { mut v =>
-                stem_button(s.skin, "key", text, bg, Msg.KeyAdjust { deck, action: a }, mut v)
+            let bg = if a == 2 && d.key_synced { if ok { s.skin.green } else { s.skin.amber } } else { s.skin.btn }
+            v.row("slot-${a}", ui.Box { w: .Fixed { pt: width }, h: .Fill, gap: 1.0 }) { mut v =>
+                if a == 0 {
+                    let st = v.style(ui.Style {}.with_bg(s.skin.well_bg).with_hover_bg(s.skin.btn_hover).with_radius(3.0 * s.skin.radius).with_color(readable(s.skin.text, s.skin.well_bg)).with_hover_color(readable(s.skin.text, s.skin.btn_hover)).with_font(ui.Font.sized(10.0, ui.FACE_BOLD)))
+                    v.row("key", ui.Box { style: st, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        if d.cam_num > 0 { v.on_click(toggle_key(s.key_format)) }
+                        v.text("value", key, st)
+                    }
+                    if d.cam_num > 0 { key_shortcut(mut v) }
+                    if d.key_steps != 0 {
+                        v.row("offset", ui.Box { w: .Fixed { pt: 23.0 }, h: .Fill }) { mut v =>
+                            stem_button(s.skin, "reset", shift, s.skin.btn, Msg.KeyAdjust { deck, action: 0 }, mut v)
+                        }
+                    }
+                } else {
+                    let text = if a == 2 { label } else if a < 0 { "−" } else { "+" }
+                    stem_button(s.skin, "key", text, bg, Msg.KeyAdjust { deck, action: a }, mut v)
+                }
             }
         }
     }
@@ -105,7 +138,6 @@ priv fn draw_workflow(s: AppState, mut v: ui.View<Msg>) {
         stem_button(s.skin, "share", "Cue Sync", s.skin.btn, Msg.OpenCueSync, mut v)
         stem_button(s.skin, "layout", if s.library_large { "Prep" } else if s.four { "4 Decks" } else { "2 Decks" }, s.skin.btn_hover, Msg.CycleLayout, mut v)
         stem_button(s.skin, "mode", if s.closest { "Closest" } else { "Exact" }, s.skin.btn, Msg.ToggleClosest, mut v)
-        stem_button(s.skin, "format", if s.key_format == 1 { "Musical" } else if s.key_format == 2 { "Open Key" } else { "Camelot" }, s.skin.btn, Msg.CycleKeyFormat, mut v)
         stem_button(s.skin, "lights", if s.lights == 1 { "Related" } else if s.lights == 2 { "Colour off" } else { "All keys" }, s.skin.btn, Msg.CycleKeyLights, mut v)
         deck_key_controls(s, s.deck_base+1, mut v)
     }
@@ -171,8 +203,12 @@ priv fn draw_four(s: AppState, mut v: ui.View<Msg>) {
 
 test "keys preserve mode in all three notations" {
     assert display_key(0, 8, 0) == "8A"
-    assert display_key(1, 8, 0) == "Am"
-    assert display_key(1, 8, 1) == "C"
+    assert display_key(1, 8, 0) == "Amin"
+    assert display_key(1, 8, 1) == "Cmaj"
+    assert display_key(1, 3, 0) == "Bbmin"
+    assert display_key(1, 12, 0) == "C#min"
+    assert display_key(1, 0, 1) == "--"
+    assert display_key(1, 13, 0) == "--"
     assert display_key(2, 8, 0) == "1m"
     assert display_key(2, 7, 1) == "12d"
     assert display_key(2, 0, 1) == "--"
@@ -207,5 +243,33 @@ test "resized channels and library stay targetable at minimum size" {
             assert a.h >= 46.0 && b.h > a.h
             assert hit_test_deck_drop(s, b.x + 12.0, b.y + 1.0) == 1
         }
+    }
+}
+
+test "clicking mixer and library keys toggles notation and preserves pitch" {
+    let s = make_test_state()
+    s.decks[0].has_track = true
+    s.decks[0].cam_num = 8
+    s.decks[0].cam_maj = 1
+    s.decks[0].key_steps = -1
+    let shell = ui.FakeShell {}
+    let w = ui.Scene.open<Msg>(12288, 1200.0, 760.0)
+    let root = ui.Id.root().child("root")
+    let mixer = root.child("workflow").child("key-controls-0").child("slot-0").child("key")
+    let library = root.child("browser-split").child("main-pane").child("lib-pane").child("lib-scroll").child("row-0-0").child("rk-b-0")
+    let header = root.child("overview-row").child("dhdr-A").child("dhdr-mid-A").child("dhdr-rows-A").child("dhdr-r1-A").child("dhdr-r1-r-A").child("key-hit")
+    for id in [mixer, mixer, header, library] {
+        let _ = w.step_with(s, mut shell, ui.OutlineText {}, draw_app)
+        let index = w.slab.shown.find(id) ?? 999999u64
+        assert index < 999999u64
+        let r = w.slab.shown.presented[index]
+        assert r.w >= 32.0 && r.x + r.w < 1200.0
+        let x = r.x + r.w * 0.5
+        let y = r.y + r.h * 0.5
+        let before = s.key_format
+        w.input_with(mut s, ui.Input.Down { x, y }, draw_app, test_on_msg)
+        w.input_with(mut s, ui.Input.Up { x, y }, draw_app, test_on_msg)
+        assert s.key_format == 1 - before
+        assert s.decks[0].key_steps == -1 && s.decks[0].cam_num == 8
     }
 }

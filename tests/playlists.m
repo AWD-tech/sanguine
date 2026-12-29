@@ -8,6 +8,15 @@ void dj_edit_tempo(const char *p) { abort(); }
 void dj_reanalyze_path(const char *p) { abort(); }
 int dj_stem_prepare_path(const char *p) { abort(); }
 int main(void) { @autoreleasepool {
+    assert([sgKeyLabel(@"8B",1) isEqual:@"Cmaj"]);
+    assert([sgKeyLabel(@"3A",1) isEqual:@"Bbmin"]);
+    assert([sgKeyLabel(@"8B",2) isEqual:@"1d"]);
+    assert([sgKeyLabel(@"",1) isEqual:@"—"]);
+    for (int n=1;n<=12;n++) for (NSString *mode in @[@"A",@"B"]) {
+        NSString *raw=[NSString stringWithFormat:@"%d%@",n,mode];
+        assert([sgKeyLabel(raw,0) isEqual:raw]);
+        assert([sgKeyLabel(raw,1) hasSuffix:[mode isEqual:@"A"]?@"min":@"maj"]);
+    }
     assert(dj_lists_count()==0);
     dj_playlist_import(@"spotify:one",@"Friday",@[@{@"title":@"One",@"kind":@2,@"uri":@"spotify:track:1"}]);
     assert(dj_lists_count()==1 && dj_list_size(0)==1);

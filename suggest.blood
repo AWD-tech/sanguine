@@ -40,39 +40,11 @@ pub fn camelot_label(num: i32, maj: i32) -> str {
 }
 
 pub fn camelot_musical_key(num: i32, maj: i32) -> str {
-    if maj == 0 {
-        match num {
-            1 => "Abm"
-            2 => "Ebm"
-            3 => "Bbm"
-            4 => "Fm"
-            5 => "Cm"
-            6 => "Gm"
-            7 => "Dm"
-            8 => "Am"
-            9 => "Em"
-            10 => "Bm"
-            11 => "F#m"
-            12 => "Dbm"
-            _ => "--"
-        }
-    } else {
-        match num {
-            1 => "B"
-            2 => "F#"
-            3 => "Db"
-            4 => "Ab"
-            5 => "Eb"
-            6 => "Bb"
-            7 => "F"
-            8 => "C"
-            9 => "G"
-            10 => "D"
-            11 => "A"
-            12 => "E"
-            _ => "--"
-        }
-    }
+    if num < 1 || num > 12 { return "--" }
+    let minor = ["Abmin", "Ebmin", "Bbmin", "Fmin", "Cmin", "Gmin", "Dmin", "Amin", "Emin", "Bmin", "F#min", "C#min"]
+    let major = ["Bmaj", "F#maj", "Dbmaj", "Abmaj", "Ebmaj", "Bbmaj", "Fmaj", "Cmaj", "Gmaj", "Dmaj", "Amaj", "Emaj"]
+    let i = (num - 1).to_u64()
+    if maj == 1 { major[i].clone() } else { minor[i].clone() }
 }
 
 priv fn wheel_dist(a: i32, b: i32) -> i32 {

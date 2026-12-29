@@ -1,6 +1,7 @@
 #import <AppKit/AppKit.h>
 #import <CommonCrypto/CommonDigest.h>
 #import "fx_api.h"
+#import "key_display.h"
 
 // Blood uses a transparent native toolbar to align the traffic lights. AppKit
 // moves it to an opaque, separate window in fullscreen, above our Metal view.
@@ -157,6 +158,7 @@ int dj_pref_read(int index) {
 }
 void dj_pref_write(int index,int value) {
     [NSUserDefaults.standardUserDefaults setInteger:value forKey:workflowPref(index)];
+    if (index==3) [NSNotificationCenter.defaultCenter postNotificationName:SGKeyFormatChanged object:nil];
 }
 
 #import "sections_panel.h"

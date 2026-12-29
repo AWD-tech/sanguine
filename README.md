@@ -42,7 +42,9 @@ Use audio you have permission to play and record. For optional YouTube tools, in
 
 Click **2 Decks** to cycle through **4 Decks** and **Prep**. In the four-deck layout, click a channel title to focus its pair or drag a track directly onto a channel. Prep gives the library more space. Drag the handles between the waveforms, above the library and beside the sidebar. Sanguine remembers the layout and divider positions.
 
-Use **−** and **+** to shift a deck by semitones. Click the key between them to reset. **Key Sync** makes a one-time adjustment to the other deck in the pair. **Exact** matches its Camelot number. Major and minor stay intact, so mixed modes land on relative keys. **Closest** also considers adjacent compatible keys in the same mode and picks the smallest shift from the original track. **Re-sync** means the keys have moved apart. Change **Camelot** to **Musical** or **Open Key** and cycle **All keys** to highlight related keys or turn colours off.
+Click the song key on the mixer, in the deck header or in the main library to switch between Camelot and musical names. **8B** becomes **Cmaj**, and **3A** becomes **Bbmin**. Click again to switch back. The display choice applies across the app and persists after you quit. Shift-click a mixer key for Open Key.
+
+Use **−** and **+** to shift a deck by semitones. Click the signed offset beside the key to reset the pitch. **Key Sync** makes a one-time adjustment to the other deck in the pair. **Exact** matches its Camelot number. Major and minor stay intact, so mixed modes land on relative keys. **Closest** also considers adjacent compatible keys in the same mode and picks the smallest shift from the original track. **Re-sync** means the keys have moved apart. Cycle **All keys** to highlight related keys or turn colours off.
 
 ## Prepare and perform
 

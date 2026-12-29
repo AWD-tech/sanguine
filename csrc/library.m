@@ -2,6 +2,7 @@
 #import <sqlite3.h>
 #import <stdatomic.h>
 #import "library.h"
+#import "key_display.h"
 
 extern uint64_t dj_lib_gen(void);
 extern int dj_deck_is_playing(int),dj_deck_is_loading(int);
@@ -284,7 +285,7 @@ static BOOL matchesTrack(NSDictionary *row,NSDictionary *rules,NSString *search)
         for (NSString *field in @[@"title",@"artist",@"genre",@"key",@"time",@"path"]) {
             if ([row[field] localizedCaseInsensitiveContainsString:search]) { match=YES; break; }
         }
-        if (!match) return NO;
+        if (!match && ![sgDisplayKey(row[@"key"]) localizedCaseInsensitiveContainsString:search]) return NO;
     }
     if (!rules.count) return YES;
     double bpm=[row[@"bpm"] doubleValue];
@@ -389,6 +390,7 @@ void dj_show_library(void) {
         backing:NSBackingStoreBuffered defer:NO];
     panel.contentView=[[LibrarySurface alloc] initWithFrame:frame];
     panel.title=@"Sanguine Library";
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(keyFormatChanged:) name:SGKeyFormatChanged object:nil];
     panel.releasedWhenClosed=NO;
     panel.delegate=self;
     [panel center];
@@ -454,13 +456,17 @@ void dj_show_library(void) {
     }
 }
 
+- (void)keyFormatChanged:(NSNotification *)note {
+    if (panel.visible) [self applyFilter];
+}
+
 - (void)switchPage:(id)sender {
     BOOL sets=tabs.selectedSegment==1;
     create.title=sets ? @"New Set" : @"New Crate";
     edit.hidden=remove.hidden=sets;
     search.placeholderString=sets ? @"Search tracks or date" : @"Search within crate";
     if (sender) search.stringValue=@"";
-    NSInteger widths[]={143,43,sets ? 188 : 260,sets ? 130 : 160,sets ? 84 : 110,56,45,96};
+    NSInteger widths[]={143,43,sets ? 173 : 245,sets ? 130 : 160,sets ? 84 : 110,56,60,96};
     for (int i=0;i<8;i++) {
         NSTableColumn *c=table.tableColumns[i];
         c.hidden=i<=1 ? !sets : i==7 && sets;
@@ -543,7 +549,7 @@ void dj_show_library(void) {
     else {
         NSMutableArray *terms=[NSMutableArray new];
         for (NSString *field in @[@"title",@"artist",@"genre",@"key",@"source",@"min",@"max"])
-            if ([rules[field] length]) [terms addObject:[NSString stringWithFormat:@"%@ %@",field,rules[field]]];
+            if ([rules[field] length]) [terms addObject:[NSString stringWithFormat:@"%@ %@",field,[field isEqual:@"key"]?sgDisplayKey(rules[field]):rules[field]]];
         hint.stringValue=[NSString stringWithFormat:@"Match %@   ·   %@",[rules[@"any"] boolValue]?@"any":@"all",
                           [terms componentsJoinedByString:@"   ·   "]];
     }
@@ -579,7 +585,7 @@ void dj_show_library(void) {
     id value=rows[i][column.identifier];
     if ([column.identifier isEqual:@"bpm"])
         cell.stringValue=[value doubleValue]>0 ? [NSString stringWithFormat:@"%.1f",[value doubleValue]] : @"—";
-    else if ([column.identifier isEqual:@"key"] && ![value length]) cell.stringValue=@"—";
+    else if ([column.identifier isEqual:@"key"]) cell.stringValue=sgDisplayKey(value);
     else cell.stringValue=[value description] ?: @"";
     cell.toolTip=[cell.stringValue isEqual:@"—"] ? @"Load the track to analyze it." : cell.stringValue;
     return cell;
@@ -666,14 +672,17 @@ void dj_show_library(void) {
     }
     ruleFields=fields;
     crateName=fields[@"name"];
-    [self label:@"Camelot key" in:v frame:NSMakeRect(24,257,120,22) size:13];
+    [self label:@"Key" in:v frame:NSMakeRect(24,257,120,22) size:13];
     key=[self popup:v frame:NSMakeRect(149,250,149,31) action:@selector(previewRules:)];
     [key addItemWithTitle:@"Any key"];
     for (int n=1;n<=12;n++) {
-        [key addItemWithTitle:keyName(n,0)];
-        [key addItemWithTitle:keyName(n,1)];
+        for (int major=0;major<=1;major++) {
+            NSString *code=keyName(n,major);
+            [key addItemWithTitle:sgDisplayKey(code)];
+            key.lastItem.representedObject=code;
+            if ([rules[@"key"] isEqual:code]) [key selectItem:key.lastItem];
+        }
     }
-    if ([rules[@"key"] length]) [key selectItemWithTitle:rules[@"key"]];
     source=[self popup:v frame:NSMakeRect(304,250,196,31) action:@selector(previewRules:)];
     [source addItemsWithTitles:@[@"Any source",@"Local",@"SoFTTSeek"]];
     if ([rules[@"source"] length]) [source selectItemWithTitle:rules[@"source"]];
@@ -706,7 +715,7 @@ void dj_show_library(void) {
         return nil;
     }
     if (source.indexOfSelectedItem>0) r[@"source"]=source.titleOfSelectedItem;
-    if (key.indexOfSelectedItem>0) r[@"key"]=key.titleOfSelectedItem;
+    if (key.indexOfSelectedItem>0) r[@"key"]=key.selectedItem.representedObject;
     if (r.count==1) {
         feedback.stringValue=@"Add a rule to see matching tracks.";
         return nil;

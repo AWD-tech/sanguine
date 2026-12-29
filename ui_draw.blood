@@ -366,7 +366,7 @@ priv fn draw_deck_header(skin: Skin, format: i32, deck_idx: i32, d: DeckUi, ov_i
             // Row 2: 11pt Artist      |  [Edit Grid]  +  10.5pt Elapsed / -Remaining.d
             v.col("dhdr-rows-${tag}", ui.Box { w: .Fill, h: .Fixed { pt: 35.0 }, justify: .SpaceBetween, gap: 0.0 }) { mut v =>
                 v.row("dhdr-r1-${tag}", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 6.0 }) { mut v =>
-                    let t_cap_raw = ((ov_w - 115.0) / 8.2).to_i64()
+                    let t_cap_raw = ((ov_w - 145.0) / 8.2).to_i64()
                     let t_cap: u64 = if t_cap_raw < 22 { 22 } else if t_cap_raw > 50 { 50 } else { t_cap_raw.to_u64() }
                     let t_txt = if is_drop_target { "DROP TRACK ON DECK ${num_lbl}" } else { clip_str(d.title, t_cap) }
                     let t_st = v.style(ui.Style {}.with_color(readable(if is_drop_target { skin.cyan } else { skin.text }, surface(skin.bg_app, bg))).with_font(ui.Font.sized(14.5, ui.FACE_BOLD)))
@@ -376,7 +376,12 @@ priv fn draw_deck_header(skin: Skin, format: i32, deck_idx: i32, d: DeckUi, ov_i
                         if d.has_track {
                             let kc = camelot_color(d.cam_num, d.cam_maj)
                             let ks = v.style(ui.Style {}.with_color(readable(kc, surface(skin.bg_app, bg))).with_font(ui.Font.sized(14.0, ui.FACE_BOLD)))
-                            v.text("dhdr-k-${tag}", display_key(format, d.cam_num, d.cam_maj), ks)
+                            let hit = v.style(ui.Style {}.with_hover_bg(skin.btn_hover).with_radius(3.0 * skin.radius))
+                            v.row("key-hit", ui.Box { style: hit, w: .Fixed { pt: 56.0 }, h: .Fixed { pt: 18.0 }, align: .Center, justify: .Center }) { mut v =>
+                                if d.cam_num > 0 { v.on_click(toggle_key(format)) }
+                                v.text("dhdr-k-${tag}", display_key(format, d.cam_num, d.cam_maj), ks)
+                            }
+                            if d.cam_num > 0 { key_shortcut(mut v) }
                         }
                         let bpm_s = if eff_bpm > 1.0 { std.text.fmt_f32_fixed(eff_bpm, 1) } else { "---.-" }
                         let bs = v.style(ui.Style {}.with_color(readable(skin.text, surface(skin.bg_app, bg))).with_font(ui.Font.aligned(14.5, ui.FACE_TABULAR_MONO, ui.TextAlign.Right)))
@@ -1800,7 +1805,7 @@ priv fn draw_table_header(skin: Skin, win_w: f32, show_match: bool, sort_col: i3
                 v.on_click(Msg.SortTracks { col: 3 })
                 v.text("th-b-l", if sort_col == 3 { "BPM${arrow}" } else { "BPM" }, if sort_col == 3 { tr_on } else { tr_off })
             }
-            v.row("th-k", ui.Box { style: if sort_col == 4 { col_on } else { col_off }, w: .Fixed { pt: 50.0 }, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.row("th-k", ui.Box { style: if sort_col == 4 { col_on } else { col_off }, w: .Fixed { pt: 64.0 }, h: .Fill, align: .Center, justify: .Center }) { mut v =>
                 v.on_click(Msg.SortTracks { col: 4 })
                 v.text("th-k-l", if sort_col == 4 { "KEY${arrow}" } else { "KEY" }, if sort_col == 4 { tc_on } else { tc_off })
             }
@@ -1864,17 +1869,18 @@ priv fn draw_dj_track_row(skin: Skin, format: i32, lights: i32, base: i32, row_n
         v.text_box("rtm-${row_num}", if t.duration_sec > 0.0 { fmt_mmss(t.duration_sec) } else { "—" }, .Fixed { pt: 50.0 }, .Hug, st_num)
         v.text_box("rb-${row_num}", if t.bpm > 0.0 { std.text.fmt_f32_fixed(t.bpm, 1) } else { "—" }, .Fixed { pt: 48.0 }, .Hug, st_bpm)
 
-        // Symmetric [7pt dot] [26pt key] [7pt spacer] -> dead-centered under KEY header with ZERO jitter!
+        // Allow five-character key names between the harmonic dot and its matching spacer.
         let kcol = if lights == 2 { skin.text_dim } else { camelot_color(t.cam_num, t.cam_maj) }
         let pill_bg = if selected { ui.Color.srgb(8, 12, 20, 0.55) } else { ui.Color.clear() }
-        v.row("rk-b-${row_num}", ui.Box { w: .Fixed { pt: 50.0 }, h: .Hug, align: .Center, justify: .Center, gap: 2.0 }) { mut v =>
+        v.row("rk-b-${row_num}", ui.Box { w: .Fixed { pt: 64.0 }, h: .Fill, align: .Center, justify: .Center, gap: 2.0 }) { mut v =>
+            if t.cam_num > 0 { v.on_click(toggle_key(format)) }
             v.row("rkh-slot-${row_num}", ui.Box { w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 }, align: .Center, justify: .Center }) { mut v =>
                 if is_harm && lights != 2 {
                     v.rect("rkh-${row_num}", ui.Box { style: v.style(ui.Style {}.with_bg(skin.green).with_radius(2.5 * skin.radius)), w: .Fixed { pt: 5.0 }, h: .Fixed { pt: 5.0 } })
                 }
             }
             let ks = v.style(ui.Style {}.with_bg(pill_bg).with_radius(2.5 * skin.radius).with_pad_xy(2.0, 0.5).with_color(readable(kcol, surface(bg, pill_bg))).with_font(ui.Font.aligned(10.5 + skin.text_zoom, ui.FACE_TABULAR_MONO, ui.TextAlign.Center)))
-            v.text_box("rk-${row_num}", display_key(format, t.cam_num, t.cam_maj), .Fixed { pt: 30.0 }, .Hug, ks)
+            v.text_box("rk-${row_num}", display_key(format, t.cam_num, t.cam_maj), .Fixed { pt: 46.0 }, .Hug, ks)
             v.spacer("rkh-sp-${row_num}", .Fixed { pt: 7.0 }, .Fixed { pt: 1.0 })
         }
 
@@ -1921,12 +1927,12 @@ priv fn draw_dj_track_row(skin: Skin, format: i32, lights: i32, base: i32, row_n
         match ev.kind {
             ui.InputKind.Down { button, clicks } => {
                 let right = ev.rect.w - ev.x
-                let bpm_edge = 10.0 + 58.0 + col_g_w + 50.0 + 18.0
+                let bpm_edge = 10.0 + 58.0 + col_g_w + 64.0 + 18.0
                 if button == ui.Button.Right || ev.mods.ctrl {
                     ui.Reply.Send(Msg.RowMenu { row: t_idx, edit: 0 })
                 } else if button == ui.Button.Left && clicks >= 2 {
                     if right >= bpm_edge && right <= bpm_edge + 48.0 { ui.Reply.Send(Msg.RowMenu { row: t_idx, edit: 1 }) }
-                    else if right >= bpm_edge - 56.0 && right <= bpm_edge - 6.0 { ui.Reply.Send(Msg.RowMenu { row: t_idx, edit: 2 }) }
+                    else if right >= bpm_edge - 70.0 && right <= bpm_edge - 6.0 { ui.Reply.Send(Msg.RowMenu { row: t_idx, edit: 2 }) }
                     else { ui.Reply.Send(Msg.DoubleClickLibTrack { lib_idx: t_idx, force: ev.mods.shift }) }
                 } else if button == ui.Button.Left && (ev.mods.cmd || ev.mods.shift) {
                     ui.Reply.Send(Msg.MultiRow { row: t_idx, range: ev.mods.shift })
@@ -2594,6 +2600,7 @@ pub fn draw_app(s: AppState, mut v: ui.View<Msg>) {
 
 priv fn test_on_msg(mut st: AppState, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     match msg {
+        Msg.SetKeyFormat { format } => { st.key_format = format }
         Msg.LoadLibTrack { deck, .. } => { st.tick_count = st.tick_count * 10u64 + (1u64 + deck.to_u64()) }
         Msg.HotCue { deck, slot, .. } => { st.tick_count = st.tick_count * 10u64 + (3u64 + (deck * 10 + slot).to_u64()) }
         Msg.TriggerPad { pad } => { st.tick_count = st.tick_count * 100u64 + (70u64 + pad.to_u64()) }
