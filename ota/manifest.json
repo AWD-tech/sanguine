@@ -1,6 +1,6 @@
 {
-  "version": "0.7.0",
-  "url": "https://github.com/AWD-tech/sanguine/releases/download/v0.7.0/Sanguine-macOS-arm64.zip",
-  "sha256": "0c6b040b1c982474c1a4675b4cd219064138b21cc171109d1da82ca3dff8e796",
-  "notes": "New four-deck and Prep layouts, resizable panels, key sync, Sections, stem mixing, Automix, Dual Browse, Looper, OSC and optional Cue Sync. Finish your set before updating."
+  "version": "0.7.1",
+  "url": "https://github.com/AWD-tech/sanguine/releases/download/v0.7.1/Sanguine-macOS-arm64.zip",
+  "sha256": "01694eff1c8cd0435447547578a9c33752ca830e4b93e2c81af7f40c8f6048ef",
+  "notes": "Click a mixer or library key to switch between 8B and Cmaj without changing the sound. Click the signed pitch offset to reset it. Finish your set before updating."
 }
